@@ -54,5 +54,18 @@ class ReleaseSourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unexpected image file'):
                 release.audit_image(work)
 
+    def test_rpcd_shadow_reference_is_not_a_preset_password(self):
+        with TemporaryDirectory() as work:
+            tree = Path(work)
+            config = tree / 'etc/config/rpcd'
+            config.parent.mkdir(parents=True)
+            (tree / 'etc/shadow').write_text('root::0:0:99999:7:::\n')
+            bind = "option username 'root'\n"
+            config.write_text(bind + "option password '$p$root'\n")
+            release.audit_image(tree)
+            config.write_text(bind + "option password 'fixture-secret'\n")
+            with self.assertRaisesRegex(ValueError, 'possible private value in etc/config/rpcd'):
+                release.audit_image(tree)
+
 if __name__ == "__main__":
     unittest.main()

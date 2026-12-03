@@ -177,8 +177,9 @@ def sensitive(data):
 
 
 PUBLIC_FILE_REFERENCES = {
-    'etc/config/luci': b'option passwd "/etc/passwd"',
-    'etc/config/openvpn_recipes': b"option secret 'shared-secret.key'",
+    'etc/config/luci': {b'option passwd "/etc/passwd"'},
+    'etc/config/openvpn_recipes': {b"option secret 'shared-secret.key'"},
+    'etc/config/rpcd': {b"option username 'root'", b"option password '$p$root'"},
 }
 
 
@@ -204,7 +205,7 @@ def audit_image(root):
                 content = entry.read_bytes()
                 if accepted:
                     content = b'\n'.join(
-                        line for line in content.splitlines() if b' '.join(line.split()) != accepted
+                        line for line in content.splitlines() if b' '.join(line.split()) not in accepted
                     )
                 if sensitive(content):
                     problems.append(f'possible private value in {relative}')
