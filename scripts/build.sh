@@ -159,8 +159,11 @@ mihomo_url=$(jq -er .binary config/mihomo.json)
 mihomo_sha=$(jq -er .sha256 config/mihomo.json)
 fetch "$mihomo_url" "$work/mihomo.gz"
 echo "$mihomo_sha  $work/mihomo.gz" | sha256sum --check --status
-gzip -dc "$work/mihomo.gz" >"$builder/public-files/etc/openclash/core/clash_meta"
-chmod 0755 "$builder/public-files/etc/openclash/core/clash_meta"
+gzip -dc "$work/mihomo.gz" >"$builder/public-files/usr/lib/openclash/clash_meta"
+chmod 0755 "$builder/public-files/usr/lib/openclash/clash_meta"
+# The OpenClash upgrade backup covers /etc/openclash. Store only the
+# compatibility link there; the executable is replaced with the firmware.
+ln -s /usr/lib/openclash/clash_meta "$builder/public-files/etc/openclash/core/clash_meta"
 printf '%s\n' "$version-$build_id" >"$builder/public-files/etc/public-enhanced-release"
 
 mkdir "$work/images"
