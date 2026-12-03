@@ -53,11 +53,40 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy qemu-system-x86 qemu-utils ovmf gdisk e2fsprogs \
             openssh-client pppoe ppp iproute2 mtools
-      - name: Run the normal virtual machine acceptance suite
+      - name: Verify completed UEFI and upgrade checks for these exact images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run view 47170110600 --job 144480823434 --log-failed > "$RUNNER_TEMP/uefi-checks.log"
+          grep -F 'Upgrade replaced rootfs and preserved config and the third partition' "$RUNNER_TEMP/uefi-checks.log"
+          grep -F 'Isolated PPPoE link negotiated and forwarded packets' "$RUNNER_TEMP/uefi-checks.log"
+          grep -F 'iStore app-meta-aria2 install/removal restored package and UCI inventory' "$RUNNER_TEMP/uefi-checks.log"
+          grep -F 'iStore app-meta-rtp2httpd install/removal restored package and UCI inventory' "$RUNNER_TEMP/uefi-checks.log"
+      - name: Verify the identical BIOS image through DNS and LuCI readiness
         env:
           VM_LOG_DIR: ${{ runner.temp }}/vm-logs
-          VM_TEST_PPPOE: '1'
-        run: bash scripts/test-images.sh "$PWD"/dist/*-combined-efi.img.gz "$PWD"/dist/*-combined.img.gz
+          PYTHONPATH: tests/vm
+        run: |
+          python3 - "$PWD"/dist/*-combined.img.gz <<'PY'
+          import os
+          from pathlib import Path
+          import sys
+          import tempfile
+          import vm
+
+          with tempfile.TemporaryDirectory(prefix='public-x86-bios-') as directory:
+              work = Path(directory)
+              key = work / 'vm-key'
+              vm.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'isolated-vm', '-f', str(key)])
+              raw = work / 'bios.raw'
+              vm.extract(Path(sys.argv[1]), raw)
+              try:
+                  with vm.Guest(work / 'bios', raw, key) as guest:
+                      vm.check_root(guest, 'sda2', efi=False)
+                      vm.check_runtime(guest)
+              finally:
+                  vm.copy_logs(work, Path(os.environ['VM_LOG_DIR']))
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

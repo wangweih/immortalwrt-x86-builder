@@ -377,8 +377,6 @@ test "$(uci -q get network.lan.ipaddr | cut -d/ -f1)" = 192.168.1.1
 test "$(uci -q get network.wan.proto)" = dhcp
 case "$(ifstatus wan | jsonfilter -e '@["ipv4-address"][0].address')" in 10.0.2.*) ;; *) exit 1;; esac
 test "$(uci -q get dhcp.lan.interface)" = lan
-pidof dnsmasq >/dev/null
-nslookup downloads.immortalwrt.org 127.0.0.1 >/dev/null
 fw4 -q check
 for pkg in luci luci-app-store luci-app-openclash luci-app-zerotier ddns-scripts-aliyun dockerd ppp-mod-pppoe; do
     apk info -e "$pkg" >/dev/null
@@ -419,6 +417,11 @@ def check_runtime(guest):
     guest.wait_remote(
         """test "$(ifstatus wan | jsonfilter -e '@.up')" = true""",
         "WAN DHCP lease",
+        timeout=75,
+    )
+    guest.wait_remote(
+        "pidof dnsmasq >/dev/null && nslookup downloads.immortalwrt.org 127.0.0.1 >/dev/null 2>&1",
+        "DNS resolver listening and resolving after DHCP",
         timeout=75,
     )
     guest.remote(RUNTIME_CHECKS)
