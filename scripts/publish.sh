@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
 out=$(realpath -- "${1:?output directory required}")
 cd "$out"
-[[ $GITHUB_EVENT_NAME == 'schedule' || $GITHUB_EVENT_NAME == 'workflow_dispatch' ]]
-[[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" ]]
-sha256sum --check SHA256SUMS
+[[ $GITHUB_EVENT_NAME == 'schedule' || $GITHUB_EVENT_NAME == 'workflow_dispatch' ]] || fail "Unexpected release trigger."
+[[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" ]] || fail "Releases require the default branch."
+sha256sum --check SHA256SUMS || fail "The local release assets did not pass checksum verification."
 version=$(cat build-version)
-[[ $version =~ ^[0-9]{2}\.[0-9]{2}\.[0-9]+-[0-9a-f]{12}$ ]]
+[[ $version =~ ^[0-9]{2}\.[0-9]{2}\.[0-9]+-[0-9a-f]{12}$ ]] || fail "Invalid build version."
 tag="enhanced-$version"
 expected_prefix="immortalwrt-$version-x86-64-generic-ext4-"
 [[ -s "${expected_prefix}combined-efi.img.gz" && -s "${expected_prefix}combined.img.gz" ]]
-grep -Fqx "Source revision: $GITHUB_SHA" build-source.txt
+grep -Fqx "Source revision: $GITHUB_SHA" build-source.txt || fail "Artifact commit differs from workflow commit."
 
 existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
     --jq ".[] | select(.tag_name == \"$tag\") | [.id, .draft] | @tsv")
@@ -32,13 +34,13 @@ gh release create "$tag" --draft --target "$GITHUB_SHA" --title "ImmortalWrt x86
 
 assets=( *.img.gz SHA256SUMS build-version build-source.txt build-lock.json packages.json firmware.manifest \
     feeds.buildinfo config.buildinfo istore-sources.json openclash-sources.json upstream-sha256sums upstream-sha256sums.sig )
-gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY"
+gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" || fail "Asset upload failed. Release remains a draft."
 release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id")
 remote=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id")
 for asset in "${assets[@]}"; do
     local_digest=$(sha256sum "$asset" | cut -d' ' -f1)
     server_digest=$(jq -r --arg asset "$asset" '.assets[] | select(.name==$asset) | .digest' <<<"$remote")
-    [[ "sha256:$local_digest" == "$server_digest" ]]
+    [[ "sha256:$local_digest" == "$server_digest" ]] || fail "GitHub digest mismatch for $asset. Release remains a draft."
 done
 
 gh release edit "$tag" --draft=false --latest --repo "$GITHUB_REPOSITORY"
