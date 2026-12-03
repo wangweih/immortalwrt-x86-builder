@@ -176,8 +176,15 @@ def sensitive(data):
     return next((pattern for pattern in SENSITIVE if pattern.search(data)), None)
 
 
+PUBLIC_FILE_REFERENCES = {
+    'etc/config/luci': b'option passwd "/etc/passwd"',
+    'etc/config/openvpn_recipes': b"option secret 'shared-secret.key'",
+}
+
+
 def audit_image(root):
     root = Path(root)
+    problems = []
     for pat in (
         'etc/dropbear/dropbear_*_host_key', 'etc/ssh/ssh_host_*_key', 'root/.ssh/*',
         'etc/authorized_keys', 'etc/openclash/config/*.yaml', 'etc/openclash/config/*.yml',
@@ -188,15 +195,28 @@ def audit_image(root):
     ):
         for entry in root.glob(pat):
             if entry.is_symlink() or entry.is_file():
-                raise ValueError(f'unexpected image file {entry.relative_to(root)}')
+                problems.append(f'unexpected image file {entry.relative_to(root)}')
     for parent in ('etc/config', 'etc/uci-defaults', 'etc/apk'):
         for entry in (root / parent).rglob('*'):
-            if entry.is_file() and not entry.is_symlink() and sensitive(entry.read_bytes()):
-                raise ValueError(f'possible private value in {entry.relative_to(root)}')
-    shadow = (root / 'etc/shadow').read_text()
-    root_record = next(line for line in shadow.splitlines() if line.startswith('root:'))
-    if root_record.split(':')[1] not in ('', '!', '*', '!!'):
-        raise ValueError('root password is preset')
+            if entry.is_file() and not entry.is_symlink():
+                relative = entry.relative_to(root).as_posix()
+                accepted = PUBLIC_FILE_REFERENCES.get(relative)
+                content = entry.read_bytes()
+                if accepted:
+                    content = b'\n'.join(
+                        line for line in content.splitlines() if b' '.join(line.split()) != accepted
+                    )
+                if sensitive(content):
+                    problems.append(f'possible private value in {relative}')
+    shadow_path = root / 'etc/shadow'
+    if shadow_path.is_file():
+        root_record = next((line for line in shadow_path.read_text().splitlines() if line.startswith('root:')), 'root:missing')
+        if root_record.split(':')[1] not in ('', '!', '*', '!!'):
+            problems.append('root password is preset or root account is missing')
+    else:
+        problems.append('shadow file is missing')
+    if problems:
+        raise ValueError('\n'.join(sorted(set(problems))))
 
 
 def audit_git():

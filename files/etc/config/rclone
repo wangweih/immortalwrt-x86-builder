@@ -1,0 +1,13 @@
+config global 'global'
+	option enabled '0'
+
+config conf 'config'
+	option config_path '/etc/rclone/rclone.conf'
+	option port '5572'
+	option addr_type 'local'
+
+config proxy 'proxy'
+	option enabled '0'
+
+config log 'log'
+	option path '/var/log/rclone/output'
