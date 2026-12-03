@@ -189,7 +189,8 @@ platform_do_upgrade() (
 
 platform_copy_config() (
 	local partdev parttype=ext4 target
-	export_partdevice partdev 1 || return 1
+	# The write stage uses a subshell, so resolve the boot disk again here.
+	export_bootdevice && export_partdevice partdev 1 || return 1
 	part_magic_fat "/dev/$partdev" && parttype=vfat
 	mount -t "$parttype" -o rw,noatime "/dev/$partdev" /mnt || return 1
 	trap 'umount /mnt' EXIT
