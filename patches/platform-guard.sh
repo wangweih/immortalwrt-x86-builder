@@ -27,6 +27,11 @@ public_x86_layout_matches() {
 	' "$1" "$2"
 }
 
+public_x86_root_arg_valid() {
+	printf '%s\n' "$1" |
+		grep -Eq '^PARTUUID=([a-fA-F0-9]{8}-02|[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$'
+}
+
 public_x86_prepare() {
 	local image="$1" work="$2" boot_sector="$2/header"
 	local target_map="/tmp/partmap.${work##*/}-disk"
@@ -37,8 +42,7 @@ public_x86_prepare() {
 		export_partdevice public_x86_boot 1 && export_partdevice public_x86_root 2 || return 1
 	[ "$(cat "/sys/class/block/$public_x86_disk/queue/logical_block_size")" = 512 ] || return 1
 	public_x86_root_arg="$(cmdline_get_var root)"
-	printf '%s\n' "$public_x86_root_arg" |
-		grep -Eq '^PARTUUID=([0-9a-f]{8}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{10})-?02$' || return 1
+	public_x86_root_arg_valid "$public_x86_root_arg" || return 1
 
 	case "$(get_magic_word "$image")" in
 		eb48|eb63) ;;

@@ -160,12 +160,17 @@ chmod 0755 "$builder/public-files/etc/openclash/core/clash_meta"
 printf '%s\n' "$version-$build_id" >"$builder/public-files/etc/public-enhanced-release"
 
 mkdir "$work/images"
-make -C "$builder" -j2 image PROFILE=generic PACKAGES="$packages" FILES="$builder/public-files" \
-    ROOTFS_PARTSIZE=4096 DISABLED_SERVICES="$services" BIN_DIR="$work/images" \
-    >"$work/image.log" 2>&1 || {
-        tail -n 160 "$work/image.log" >&2
-        exit 1
-    }
+# The upstream manifest target has already installed the audited closure in
+# TARGET_DIR. Continue with the same ImageBuilder stages without resolving it again.
+if ! {
+    make -C "$builder" -j2 prepare_rootfs USER_PROFILE=DEVICE_generic \
+        USER_FILES="$builder/public-files" DISABLED_SERVICES="$services" &&
+    make -C "$builder" -j2 build_image USER_PROFILE=DEVICE_generic \
+        CONFIG_TARGET_ROOTFS_PARTSIZE=4096 BIN_DIR="$work/images"
+} >"$work/image.log" 2>&1; then
+    tail -n 160 "$work/image.log" >&2
+    exit 1
+fi
 inspect_packages >"$work/final-packages.json"
 cmp "$out/packages.json" "$work/final-packages.json"
 

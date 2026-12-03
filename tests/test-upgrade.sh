@@ -35,3 +35,11 @@ must_refuse 'duplicate target partition number'
 must_refuse 'missing target partition map'
 
 printf 'Protected layout tests passed.\n'
+public_x86_root_arg_valid 'PARTUUID=0dc6b7aa-f1d3-4187-8e12-1af73ef16483'
+public_x86_root_arg_valid 'PARTUUID=3d2ab491-02'
+if public_x86_root_arg_valid 'PARTUUID=3d2ab491-03'; then
+    echo 'Accepted an unexpected BIOS partition number' >&2
+    exit 1
+fi
+
+printf '%s\n' 'Protected layout tests passed.'
