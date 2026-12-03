@@ -394,7 +394,11 @@ for process in clash_meta zerotier-one dockerd ttyd; do
 done
 test -z "$(uci -q get network.wan.username || true)"
 test -z "$(uci -q get network.wan.password || true)"
-echo "LAN, WAN DHCP, LAN DNS, firewall, enhanced packages and service defaults passed"
+test -x /etc/openclash/core/clash_meta
+sysupgrade -b /tmp/first-boot-backup.tar.gz
+test "$(wc -c </tmp/first-boot-backup.tar.gz)" -le 16777216
+rm -f /tmp/first-boot-backup.tar.gz
+echo "LAN, WAN DHCP, LAN DNS, firewall, enhanced packages, service defaults and backup sizing passed"
 """
 
 

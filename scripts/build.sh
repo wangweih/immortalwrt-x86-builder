@@ -154,7 +154,7 @@ for setting in TARGET_ROOTFS_SQUASHFS TARGET_ROOTFS_TARGZ ISO_IMAGES QCOW2_IMAGE
 done
 install -d "$builder/public-files"
 cp -a files/. "$builder/public-files/"
-install -d "$builder/public-files/etc/openclash/core"
+install -d "$builder/public-files/etc/openclash/core" "$builder/public-files/usr/lib/openclash"
 mihomo_url=$(jq -er .binary config/mihomo.json)
 mihomo_sha=$(jq -er .sha256 config/mihomo.json)
 fetch "$mihomo_url" "$work/mihomo.gz"
