@@ -112,7 +112,7 @@ public_x86_prepare() {
 			return 1
 		fi
 	done
-	public_x86_stream_covers "$image" "$(((root_start + root_size) * 512))" || return 1
+	public_x86_required_bytes="$(((root_start + root_size) * 512))"
 	get_image "$image" | dd bs=512 iflag=fullblock skip="$root_start" count=3 of="$work/root" 2>/dev/null || return 1
 	[ "$(hexdump -v -n 2 -s 1080 -e '2/1 "%02x"' "$work/root")" = 53ef ]
 }
@@ -155,7 +155,7 @@ public_x86_update_boot() (
 
 platform_do_upgrade() (
 	local work part start sectors backup_bytes public_x86_disk public_x86_boot public_x86_root
-	local public_x86_root_arg public_x86_gpt
+	local public_x86_root_arg public_x86_gpt public_x86_required_bytes
 
 	[ "${UPGRADE_OPT_SAVE_PARTITIONS:-0}" = 1 ] || {
 		v 'Refusing upgrade: partition preservation is required.'
@@ -174,6 +174,13 @@ platform_do_upgrade() (
 			return 1
 		}
 	fi
+
+	# procd also invokes platform_check_image synchronously over ubus. Check
+	# the full CRC and size here before writes to keep both preflight calls short.
+	public_x86_stream_covers "$1" "$public_x86_required_bytes" || {
+		v 'Refusing upgrade: the firmware stream is corrupt or shorter than its partition table.'
+		return 1
+	}
 
 	while read -r part start sectors; do
 		case "$part" in

@@ -8,7 +8,7 @@ include /lib/upgrade
 
 v "Performing system upgrade..."
 platform_do_upgrade "$IMAGE" || {
-	v "Firmware write failed. No configuration backup was copied. Inspect the console before rebooting."
+	v "Firmware write failed. Configuration restoration did not start. Check the serial console for details."
 	exit 1
 }
 

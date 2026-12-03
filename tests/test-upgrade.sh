@@ -80,3 +80,34 @@ must_reject_stream "$sandbox/truncated.gz"
 must_reject_stream "$sandbox/bad-crc.gz"
 
 printf 'Upgrade stream integrity tests passed.\n'
+
+# Keep the actual writer's safety gate executable without accessing a real disk.
+(
+    UPGRADE_OPT_SAVE_PARTITIONS=1
+    UPGRADE_BACKUP=
+    busybox() { "$@"; }
+    v() { :; }
+    public_x86_prepare() {
+        public_x86_required_bytes=524288
+        public_x86_boot=mock-boot
+        public_x86_root=mock-root
+        printf '1 512 512\n2 1024 1024\n' >"$2/map"
+    }
+    public_x86_update_boot() { :; }
+    public_x86_write_partition() {
+        printf '%s\n' "$2" >>"$sandbox/writes"
+    }
+
+    platform_check_image "$sandbox/exact.gz"
+    if platform_do_upgrade "$sandbox/bad-crc.gz"; then
+        printf 'Actual upgrade accepted a gzip stream with bad CRC.\n' >&2
+        exit 1
+    fi
+    test ! -e "$sandbox/writes"
+
+    platform_do_upgrade "$sandbox/exact.gz"
+    printf 'mock-boot\nmock-root\n' >"$sandbox/expected-writes"
+    cmp -s "$sandbox/expected-writes" "$sandbox/writes"
+)
+
+printf 'Upgrade checks run before either partition write.\n'
