@@ -582,6 +582,7 @@ grep -Eiq 'preserv|partition' /tmp/erase-layout.log
 set -eu
 test ! -e /usr/share/upgrade-root-rewrite-proof
 test "$(uci get system.@system[0].description)" = 'public firmware upgrade QA'
+mkdir -p /srv
 mount /dev/nvme0n1p3 /srv
 sha256sum -c /srv/sentinel.sha256
 block info /dev/nvme0n1p3 | cmp -s /srv/partition-before -
