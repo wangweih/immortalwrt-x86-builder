@@ -513,6 +513,15 @@ done
 """, timeout=360)
 
 
+def upgrade_dispatched(returncode, stdout, stderr):
+    # procd execs the upgrade helper without replying to the pending ubus
+    # call. Only the exact post-dispatch disconnect can reach reboot checks.
+    transcript = stdout + stderr
+    return returncode in (0, 255) or (
+        "Commencing upgrade" in transcript and "Connection failed" in transcript
+    )
+
+
 def upgrade(guest, target, mismatch):
     guest.remote("""
 set -eu
@@ -562,7 +571,7 @@ grep -Eiq 'preserv|partition' /tmp/erase-layout.log
         capture_output=True, text=True, timeout=175,
     )
     (guest.directory / "sysupgrade.log").write_text(rerun.stdout + rerun.stderr)
-    if rerun.returncode not in (0, 255):
+    if not upgrade_dispatched(rerun.returncode, rerun.stdout, rerun.stderr):
         raise RuntimeError("sysupgrade did not start")
     guest.wait_remote(
         f"test \"$(cat /proc/sys/kernel/random/boot_id)\" != {shlex.quote(previous_boot)}",

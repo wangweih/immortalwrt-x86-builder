@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from uuid import UUID
 
-from vm import console_state, inflate_sparse, luci_reply, ptgen_guids
+from vm import console_state, inflate_sparse, luci_reply, ptgen_guids, upgrade_dispatched
 
 
 class InflateSparse(unittest.TestCase):
@@ -62,3 +62,11 @@ Number  Start (sector)    End (sector)  Size       Code  Name
             2: "fb094072-3321-4569-b965-0e3d61b08602",
             128: "fb094072-3321-4569-b965-0e3d61b08680",
         })
+
+
+class UpgradeDispatch(unittest.TestCase):
+    def test_procd_disconnect_after_dispatch_continues_to_the_reboot_assertions(self):
+        self.assertTrue(upgrade_dispatched(1, 'Commencing upgrade. Closing all shell sessions.', 'Command failed: Connection failed'))
+
+    def test_early_connection_error_is_a_failed_dispatch(self):
+        self.assertFalse(upgrade_dispatched(1, '', 'Command failed: Connection failed'))
