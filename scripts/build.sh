@@ -134,6 +134,9 @@ print(json.dumps({
     'istore': json.loads((out / 'istore-sources.json').read_text()),
     'openclash': json.loads((out / 'openclash-sources.json').read_text()),
     'mihomo': json.loads(Path('config/mihomo.json').read_text()),
+    'gdisk_package': subprocess.check_output(
+        ['dpkg-query', '-W', '-f=${Version}', 'gdisk'], text=True
+    ).strip(),
     'grub_efi_package': subprocess.check_output(
         ['dpkg-query', '-W', '-f=${Version}', 'grub-efi-amd64-bin'], text=True
     ).strip(),

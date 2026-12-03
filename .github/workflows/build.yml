@@ -58,7 +58,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy build-essential bzip2 file gawk gettext libncurses-dev \
             libssl-dev python3 rsync unzip zlib1g-dev zstd grub-efi-amd64-bin fakeroot \
-            libelf-dev swig xsltproc
+            libelf-dev swig xsltproc gdisk
       - name: Read upstream version for download cache
         id: cache-version
         run: |

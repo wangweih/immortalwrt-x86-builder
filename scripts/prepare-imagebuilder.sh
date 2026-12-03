@@ -15,19 +15,20 @@ image_dir="$builder/target/linux/x86/image"
 efi=$(find "$builder/staging_dir" -path '*/image/grub2/bootx64.efi' -type f)
 [[ -f "$efi" && -f "$modules/regexp.mod" ]]
 command -v grub-mkimage >/dev/null
+command -v sgdisk >/dev/null
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cat >"$work/grub-early.cfg" <<'GRUB'
-if regexp --set=1:boot_part '^\(([^)]+)\)' "$cmdpath"; then
-    set root="$boot_part"
-    set prefix="($root)/boot/grub"
-    configfile "$prefix/grub.cfg"
-fi
+regexp --set=1:boot_part '^[(]([^)]+)[)]' "$cmdpath"
+set root="$boot_part"
+set prefix="($root)/boot/grub"
+configfile "$prefix/grub.cfg"
 GRUB
 
 # EFI provides cmdpath for the launched executable. Use this device even when
 # multiple disks have a GRUB configuration and the same FAT filesystem label.
+# The embedded config runs before normal mode, where only simple commands work.
 grub-mkimage -O x86_64-efi -d "$modules" -c "$work/grub-early.cfg" \
     -p /boot/grub -o "$work/bootx64.efi" \
     boot configfile fat linux normal part_gpt regexp serial terminal test reboot efi_gop
@@ -70,6 +71,16 @@ generator = replace_once(
     generator,
     "mkfs.fat --invariant -n kernel -C",
     f"mkfs.fat --invariant -n X86{build_id[:8].upper()} -C",
+)
+# The stock generator allocates the trailing sectors without a secondary GPT.
+generator = replace_once(
+    generator,
+    'rm -f "$OUTPUT.kernel"\n',
+    'rm -f "$OUTPUT.kernel"\n'
+    'if [ -n "$GUID" ]; then\n'
+    '    sgdisk --move-second-header "$OUTPUT"\n'
+    '    LC_ALL=C sgdisk --verify "$OUTPUT" | grep -q "^No problems found"\n'
+    'fi\n',
 )
 makefile.write_text(text)
 config.write_text(menu)
