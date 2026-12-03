@@ -27,11 +27,11 @@ if [[ -n $existing ]]; then
 fi
 
 gh release create "$tag" --draft --target "$GITHUB_SHA" --title "ImmortalWrt x86 增强版 $version" \
-    --notes "根据 ImmortalWrt ${version%-*} 正式版构建。EFI 与 Legacy BIOS 镜像均为 ext4，系统分区 4 GiB。请先核对 SHA256SUMS，再按照 README 选择镜像。构建清单、输入锁定和对应源码随版本提供。" \
+    --notes "根据 ImmortalWrt ${version%-*} 正式版构建。EFI 与 Legacy BIOS 镜像均为 ext4，系统分区 4 GiB。请先核对 SHA256SUMS，再按照 README 选择镜像。版本随附构建清单和对应源码索引，项目脚本与补丁见此版本源码。" \
     --repo "$GITHUB_REPOSITORY"
 
 assets=( *.img.gz SHA256SUMS build-version build-source.txt build-lock.json packages.json firmware.manifest \
-    feeds.buildinfo config.buildinfo istore-sources.json upstream-sha256sums upstream-sha256sums.sig )
+    feeds.buildinfo config.buildinfo istore-sources.json openclash-sources.json upstream-sha256sums upstream-sha256sums.sig )
 gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY"
 release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id")
 remote=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id")

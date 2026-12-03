@@ -13,7 +13,7 @@ work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/immortalwrt-public.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 fetch() {
     curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error \
-        --retry 3 --connect-timeout 20 --max-time 900 --output "$2" "$1"
+        --retry 3 --connect-timeout 20 --max-time 1800 --output "$2" "$1"
 }
 
 series=$(cat config/series)
@@ -34,21 +34,34 @@ ib="immortalwrt-imagebuilder-$version-x86-64.Linux-x86_64"
 sdk=$(awk -v v="$version" '$2 ~ ("^\\*immortalwrt-sdk-" v "-x86-64_.*\\.Linux-x86_64\\.tar\\.zst$") { print substr($2,2) }' "$work/sha256sums")
 [[ $sdk =~ ^immortalwrt-sdk-[0-9]+\.[0-9]+\.[0-9]+-x86-64_[a-zA-Z0-9_.+-]+\.Linux-x86_64\.tar\.zst$ ]]
 metadata=(profiles.json feeds.buildinfo config.buildinfo)
+archive_cache=${IMMORTALWRT_DOWNLOADS:-$work/cache}
+mkdir -p "$archive_cache"
 for filename in "$ib.tar.zst" "$sdk" "${metadata[@]}"; do
-    fetch "$base_url/$filename" "$work/$filename"
-    python3 scripts/release.py checksums "$work/sha256sums" "$work/$filename"
+    if [[ -s $archive_cache/$filename ]] &&
+       python3 scripts/release.py checksums "$work/sha256sums" "$archive_cache/$filename"; then
+        cp "$archive_cache/$filename" "$work/$filename"
+    else
+        echo "Fetching verified input $filename"
+        fetch "$base_url/$filename" "$work/$filename"
+        python3 scripts/release.py checksums "$work/sha256sums" "$work/$filename"
+        case $filename in
+            *.tar.zst) cp "$work/$filename" "$archive_cache/$filename" ;;
+        esac
+    fi
 done
 
 tar -I zstd -xf "$work/$ib.tar.zst" -C "$work"
 tar -I zstd -xf "$work/$sdk" -C "$work"
 bash scripts/build-istore.sh "$work/${sdk%.tar.zst}" "$work/istore"
+bash scripts/build-openclash.sh "$work/${sdk%.tar.zst}" "$work/openclash"
 rm -rf "$work/${sdk%.tar.zst}" "$work/$sdk"
 
 builder="$work/$ib"
-readarray -t custom_apks < <(find "$work/istore" -maxdepth 1 -name '*.apk' -type f | sort)
-test "${#custom_apks[@]}" -eq 4
+readarray -t custom_apks < <(find "$work/istore" "$work/openclash" -maxdepth 1 -name '*.apk' -type f | sort)
+test "${#custom_apks[@]}" -eq 5
 cp "${custom_apks[@]}" "$builder/packages"
 install -m 0644 "$work/istore/istore-build-key.pem" "$builder/keys/istore-build-key.pem"
+install -m 0644 "$work/openclash/openclash-build-key.pem" "$builder/keys/openclash-build-key.pem"
 python3 scripts/release.py repos "$builder/repositories" "$version"
 grep -qx 'CONFIG_SIGNATURE_CHECK=y' "$builder/.config"
 
@@ -68,14 +81,14 @@ inspect_packages() {
     test "${#roots[@]}" -eq 1
     rootfs="${roots[0]}"
     "$builder/staging_dir/host/bin/apk" --no-network --root "$rootfs" --arch x86_64 \
-        query --format json --fields name,version,license,origin,url,commit,hash,arch --installed '*' \
+        query --format json --fields name,version,license,origin,url,commit,arch --installed '*' \
         >"$work/apk-inventory.json"
-    python3 scripts/release.py package-audit "$work/apk-inventory.json" config/license-exceptions.json
+    python3 scripts/release.py package-audit "$work/apk-inventory.json" config/license-exceptions.json "$rootfs/lib/apk/db/installed"
 }
 inspect_packages >"$out/packages.json"
 jq -er '.[] | [.name,.version] | join(" - ")' "$out/packages.json" >"$out/firmware.manifest"
 
-cp "$work/istore/istore-sources.json" "$out/"
+cp "$work/istore/istore-sources.json" "$work/openclash/openclash-sources.json" "$out/"
 export HOME_BUILD="$work" BUILD_VERSION="$version" BUILD_URL="$base_url" BUILD_IMAGEBUILDER="$ib.tar.zst" BUILD_SDK="$sdk" BUILD_OUT="$out"
 python3 - <<'PY' >"$out/build-lock.json"
 import hashlib
@@ -117,6 +130,7 @@ print(json.dumps({
     'package_inventory_sha256': hashlib.sha256((out / 'packages.json').read_bytes()).hexdigest(),
     'builder_files': builder_digest,
     'istore': json.loads((out / 'istore-sources.json').read_text()),
+    'openclash': json.loads((out / 'openclash-sources.json').read_text()),
     'mihomo': json.loads(Path('config/mihomo.json').read_text()),
     'grub_efi_package': subprocess.check_output(
         ['dpkg-query', '-W', '-f=${Version}', 'grub-efi-amd64-bin'], text=True
@@ -129,6 +143,10 @@ printf '%s\n' "$version-$build_id" >"$out/build-version"
 printf 'Source revision: %s\n' "$(git rev-parse HEAD)" >"$out/build-source.txt"
 
 bash scripts/prepare-imagebuilder.sh "$builder" "$build_id"
+# ImageBuilder drops MAKEFLAGS before invoking its inner image target.
+for setting in TARGET_ROOTFS_SQUASHFS TARGET_ROOTFS_TARGZ ISO_IMAGES QCOW2_IMAGES VDI_IMAGES VMDK_IMAGES VHDX_IMAGES; do
+    sed -i "s/^CONFIG_$setting=y/# CONFIG_$setting is not set/" "$builder/.config"
+done
 install -d "$builder/public-files"
 cp -a files/. "$builder/public-files/"
 install -d "$builder/public-files/etc/openclash/core"
@@ -143,9 +161,7 @@ printf '%s\n' "$version-$build_id" >"$builder/public-files/etc/public-enhanced-r
 mkdir "$work/images"
 make -C "$builder" -j2 image PROFILE=generic PACKAGES="$packages" FILES="$builder/public-files" \
     ROOTFS_PARTSIZE=4096 DISABLED_SERVICES="$services" BIN_DIR="$work/images" \
-    IMAGES='combined.img.gz combined-efi.img.gz' CONFIG_TARGET_ROOTFS_SQUASHFS= CONFIG_TARGET_ROOTFS_TARGZ= \
-    CONFIG_GRUB_IMAGES=y CONFIG_GRUB_EFI_IMAGES=y CONFIG_ISO_IMAGES= CONFIG_QCOW2_IMAGES= \
-    CONFIG_VDI_IMAGES= CONFIG_VMDK_IMAGES= CONFIG_VHDX_IMAGES= >"$work/image.log" 2>&1 || {
+    >"$work/image.log" 2>&1 || {
         tail -n 160 "$work/image.log" >&2
         exit 1
     }

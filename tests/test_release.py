@@ -1,5 +1,7 @@
 import importlib.util
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 spec = importlib.util.spec_from_file_location("release", Path(__file__).parents[1] / "scripts/release.py")
@@ -28,6 +30,29 @@ class ReleaseSourceTests(unittest.TestCase):
         self.assertIsNotNone(release.sensitive(b"option password 'generated-test-value'\n"))
         self.assertIsNotNone(release.sensitive(b'-----BEGIN RSA PRIVATE KEY-----'))
 
+
+    def test_package_ledger_uses_package_identity_from_signed_install(self):
+        with TemporaryDirectory() as work:
+            directory = Path(work)
+            inventory = directory / 'packages.json'
+            inventory.write_text(json.dumps([{'name': 'dnsmasq-full', 'version': '2.92-r1', 'license': 'GPL-2.0-only'}]))
+            exceptions = directory / 'licenses.json'
+            exceptions.write_text('{}')
+            database = directory / 'installed'
+            database.write_text('C:Q2abc123\nP:dnsmasq-full\nV:2.92-r1\nF:etc\nR:dnsmasq.conf\n\n')
+            result = release.audit_packages(inventory, exceptions, database)
+            self.assertEqual(result[0]['apk-package-id'], 'Q2abc123')
+            database.write_text('P:dnsmasq-full\nV:2.92-r1\n\n')
+            with self.assertRaisesRegex(ValueError, 'package identity missing'):
+                release.audit_packages(inventory, exceptions, database)
+
+    def test_image_audit_rejects_bundled_dashboard(self):
+        with TemporaryDirectory() as work:
+            asset = Path(work) / 'usr/share/openclash/ui/metacubexd/asset.js'
+            asset.parent.mkdir(parents=True)
+            asset.write_text('Compiled dashboard bundle')
+            with self.assertRaisesRegex(ValueError, 'unexpected image file'):
+                release.audit_image(work)
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,7 +18,7 @@
 ## 插件与硬件
 
 - 预装中文 LuCI、iStore、OpenClash＋Mihomo、ZeroTier、WireGuard、阿里云 DDNS、Docker、DNS/流控和监控工具，另有 Bootstrap、Argon、Material、OpenWrt 2020 主题。默认 Bootstrap。OpenClash、组网、DDNS、Docker 等服务由使用者配置并开启。
-- 镜像保留官方同版 APK 源。iStore 的 APK 版依赖清理做成项目补丁，随整包固件更新。安装第三方插件前，请核对其上游兼容性与许可证。每版的 `firmware.manifest` 列出实际预装软件。
+- 镜像保留官方同版 APK 源。iStore 的 APK 版依赖清理做成项目补丁，随整包固件更新。OpenClash 保留 LuCI 与 Mihomo，外部仪表盘和规则数据可按需自行选装。安装第三方插件前，请核对其上游兼容性与许可证。每版的 `firmware.manifest` 列出实际预装软件。
 - 支持范围是上游 `x86/64 generic`。QEMU 测试覆盖 NVMe、VirtIO 和 Intel 模拟网卡。预装 Intel `igc`、`igb`、`e1000e` 与 Realtek `r8125`、`r8126` 等开源驱动。实机网口覆盖以各版本的验收记录为准。依赖专有固件的设备（例如特定 Broadcom 网卡和部分 `r8169` 设备）请先用其它网口装机，再评估是否从相同上游版本补装。 [上游网卡驱动](https://github.com/immortalwrt/immortalwrt/blob/v25.12.2/package/kernel/linux/modules/netdevices.mk)
 
 ## 升级和回退
@@ -29,6 +29,6 @@
 
 ## 构建与发布
 
-在 Ubuntu 24.04 x86-64 上安装 [工作流列出的依赖](.github/workflows/build.yml)，运行 `bash scripts/build.sh dist`。`dist` 必须为空。构建会验证 ImmortalWrt 签名和各工具校验值，使用官方 ImageBuilder 和 SDK 组装镜像。构建输入与源码索引记录在 `build-lock.json`、`packages.json` 和 `istore-sources.json`，项目补丁随 Git 标签。官方源可能随时间调整软件包，复核某个已发布构建时请对照该 Release 的锁定输入与校验值。 [官方 x86 构建入口](https://downloads.immortalwrt.org/releases/25.12.2/targets/x86/64/)
+在 Ubuntu 24.04 x86-64 上安装 [工作流列出的依赖](.github/workflows/build.yml)，运行 `bash scripts/build.sh dist`。`dist` 必须为空。构建会验证 ImmortalWrt 签名和各工具校验值，使用官方 ImageBuilder 和 SDK 组装镜像。构建输入与源码索引记录在 `build-lock.json`、`packages.json` 和 `istore-sources.json`、`openclash-sources.json`，项目补丁随 Git 标签。官方源可能随时间调整软件包，复核某个已发布构建时请对照该 Release 的锁定输入与校验值。 [官方 x86 构建入口](https://downloads.immortalwrt.org/releases/25.12.2/targets/x86/64/)
 
 [GitHub Actions](https://github.com/wangweih/immortalwrt-x86-builder/actions) 每天北京时间 **05:17** 尝试构建 25.12 系列最新正式版，也可手动运行。变更通过镜像和虚拟机检查后才发布，成功但输入相同的构建只保留 Actions 产物。公开仓库连续 60 天无活动时，GitHub 可能停用日程，可在 Actions 中重新启用。 [GitHub 定时工作流](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)

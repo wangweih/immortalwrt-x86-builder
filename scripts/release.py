@@ -25,8 +25,11 @@ def build_id(lock):
 
 
 def checksum(path):
+    digest = hashlib.sha256()
     with Path(path).open('rb') as handle:
-        return hashlib.file_digest(handle, 'sha256').hexdigest()
+        for block in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def verify_signature(key_path, signature_path, data_path):
@@ -93,11 +96,26 @@ LICENSE = re.compile(
     re.IGNORECASE,
 )
 DENY_PACKAGE = re.compile(r'(?:^|[-_])(?:firmware|microcode|nonfree)(?:$|[-_])', re.I)
-CUSTOM = {'luci-app-store', 'luci-lib-taskd', 'luci-lib-xterm', 'taskd'}
+CUSTOM = {'luci-app-store', 'luci-lib-taskd', 'luci-lib-xterm', 'taskd', 'luci-app-openclash'}
 
 
-def audit_packages(source, policy):
+def installed_package_ids(database):
+    result = {}
+    for stanza in Path(database).read_text().split('\n\n'):
+        if not stanza.strip():
+            continue
+        info = {}
+        for line in stanza.splitlines():
+            if line[:2] in {'P:', 'V:', 'C:'}:
+                info[line[0]] = line[2:]
+        if {'P', 'V', 'C'} <= info.keys():
+            result[info['P'], info['V']] = info['C']
+    return result
+
+
+def audit_packages(source, policy, database):
     approved = json.loads(Path(policy).read_text())
+    installed = installed_package_ids(database)
     result = []
     violations = []
     for item in json.loads(Path(source).read_text()):
@@ -106,14 +124,24 @@ def audit_packages(source, policy):
         if DENY_PACKAGE.search(name):
             violations.append(f'{name} includes firmware or microcode')
         atoms = re.sub(r'\b(?:AND|OR|WITH)\b|[(),/;]', ' ', license_id).split()
-        if name in approved:
-            exception = approved[name]
-            if license_id not in exception['labels'] or not exception['source'].startswith('https://'):
-                violations.append(f'{name} has changed license metadata ({license_id!r})')
-        elif not atoms or not all(LICENSE.fullmatch(atom) for atom in atoms):
-            violations.append(f'{name} has unreviewed license metadata ({license_id!r})')
-        if name in CUSTOM:
-            item.pop('hash', None)  # the local signer is intentionally ephemeral
+        if not atoms or not all(LICENSE.fullmatch(atom) for atom in atoms):
+            exception = approved.get(name, {})
+            if (item['version'] != exception.get('version')
+                    or license_id not in exception.get('labels', [])
+                    or not exception.get('source', '').startswith('https://')
+                    or not LICENSE.fullmatch(exception.get('license', ''))):
+                violations.append(f"{name} {item['version']} has unreviewed license metadata ({license_id!r})")
+            else:
+                item['reviewed-license'] = exception['license']
+                item['reviewed-source'] = exception['source']
+                if 'recipe' in exception:
+                    item['reviewed-recipe'] = exception['recipe']
+        if name not in CUSTOM:
+            package_id = installed.get((name, item['version']))
+            if package_id is None:
+                violations.append(f'{name} package identity missing from APK database')
+            else:
+                item['apk-package-id'] = package_id
         result.append(item)
     if violations:
         raise ValueError('package audit:\n' + '\n'.join(sorted(violations)))
@@ -141,7 +169,8 @@ def audit_image(root):
         'etc/authorized_keys', 'etc/openclash/config/*.yaml', 'etc/openclash/config/*.yml',
         'etc/openclash/backup/*', 'etc/openclash/history/*', 'var/lib/zerotier-one/identity.*',
         'etc/zerotier/*/identity.*', 'etc/zerotier/identity.*', 'etc/.app_store.id',
-        'lib/firmware/**/*', 'srv/**/*',
+        'usr/share/openclash/ui/**/*', 'etc/openclash/*.mmdb', 'etc/openclash/*.dat',
+        'etc/openclash/*.mrs', 'lib/firmware/**/*', 'srv/**/*',
     ):
         for entry in root.glob(pat):
             if entry.is_symlink() or entry.is_file():
@@ -162,7 +191,7 @@ def audit_git():
         path = Path(os.fsdecode(raw))
         if path.is_symlink() or path.suffix.lower() in {'.apk', '.img', '.gz', '.raw', '.pem', '.key', '.log', '.zip'}:
             raise ValueError(f'unexpected repository file {path}')
-        if path.parts[0] in {'scripts', 'files', 'config'} and path.name != 'release.py':
+        if path.parts[0] != 'tests' and path.name not in {'release.py', 'test_patch.py', 'LICENSE'}:
             if sensitive(path.read_bytes()):
                 raise ValueError(f'possible private value in {path}')
     identities = subprocess.check_output(['git', 'log', '--all', '--format=%ae%n%ce'], text=True)

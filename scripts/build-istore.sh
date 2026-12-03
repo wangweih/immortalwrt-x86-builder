@@ -113,7 +113,13 @@ HOOK
 
     find "$root" -depth -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
     local destination="$work/$package-$version.apk"
-    fakeroot "$apk" mkpkg --sign-key "$work/istore-build-private.pem" \
+    local packer=("$apk")
+    if (( EUID == 0 )); then
+        chown -hR 0:0 "$root"
+    else
+        packer=(fakeroot "$apk")
+    fi
+    "${packer[@]}" mkpkg --sign-key "$work/istore-build-private.pem" \
         --info "name:$package" --info "version:$version" --info 'arch:noarch' \
         --info "origin:$package" --info "description:$title" --info "license:$license" \
         --info 'url:https://github.com/istoreos/istore' \
@@ -141,6 +147,13 @@ install -D -m 0644 "$feed_key" "$store_root/usr/share/istore/keys/istore.pem"
 python3 "$recipe/patch_runtime.py" < "$store_root/bin/is-opkg" > "$work/is-opkg"
 bash -n "$work/is-opkg"
 install -m 0755 "$work/is-opkg" "$store_root/bin/is-opkg"
+controller="$store_root/usr/lib/lua/luci/controller/store.lua"
+python3 "$recipe/patch_runtime.py" controller < "$controller" > "$work/store.lua"
+install -m 0644 "$work/store.lua" "$controller"
+init="$store_root/etc/init.d/istore"
+python3 "$recipe/patch_runtime.py" init < "$init" > "$work/istore.init"
+sh -n "$work/istore.init"
+install -m 0755 "$work/istore.init" "$init"
 install -m 0644 "$work/istore-ui/LICENSE" "$store_root/usr/share/licenses/luci-app-store/istore-ui.LICENSE"
 
 pack taskd 1.0.3-r1101 'libc procd script-utils coreutils coreutils-stty' MIT 'Simple Task Manager'

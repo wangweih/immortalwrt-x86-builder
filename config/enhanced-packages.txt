@@ -74,7 +74,7 @@ luci-app-natmap
 luci-app-netdata
 luci-app-nfs
 luci-app-nlbwmon
-luci-app-openclash
+luci-app-openclash=0.48.002-r1001
 luci-app-openlist
 luci-app-openvpn
 luci-app-pbr
@@ -158,7 +158,7 @@ tailscale
 urngd
 wireguard-tools
 zerotier
-luci-app-store
+luci-app-store=0.2.1-r1101
 -automount
 -i915-firmware-dmc
 -kmod-bnx2

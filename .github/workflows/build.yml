@@ -38,7 +38,8 @@ jobs:
         run: |
           python3 scripts/release.py git-audit
           python3 -m unittest discover -s tests
-          for script in scripts/*.sh tests/*.sh; do bash -n "$script"; done
+          python3 -m unittest discover -s tests/vm
+          for script in scripts/*.sh tests/*.sh tests/vm/*.sh; do bash -n "$script"; done
           bash tests/test-upgrade.sh
 
   build:
@@ -56,8 +57,26 @@ jobs:
           sudo apt-get install -qy build-essential bzip2 file gawk gettext libncurses-dev \
             libssl-dev python3 rsync unzip zlib1g-dev zstd grub-efi-amd64-bin fakeroot \
             libelf-dev swig xsltproc
+      - name: Read upstream version for download cache
+        id: cache-version
+        run: |
+          curl --fail --silent --show-error --retry 3 --max-time 40 https://downloads.immortalwrt.org/releases/ -o "$RUNNER_TEMP/upstream.html"
+          version=$(python3 scripts/release.py latest "$RUNNER_TEMP/upstream.html" "$(cat config/series)")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: restore-inputs
+        with:
+          path: ${{ runner.temp }}/immortalwrt-inputs
+          key: immortalwrt-x64-inputs-${{ steps.cache-version.outputs.version }}
       - name: Build both firmware images
+        env:
+          IMMORTALWRT_DOWNLOADS: ${{ runner.temp }}/immortalwrt-inputs
         run: bash scripts/build.sh dist
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: always() && steps.restore-inputs.outcome == 'success' && steps.restore-inputs.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/immortalwrt-inputs
+          key: immortalwrt-x64-inputs-${{ steps.cache-version.outputs.version }}
       - name: Audit unpacked firmware
         run: bash scripts/audit-images.sh "$PWD"/dist/*-combined-efi.img.gz "$PWD"/dist/*-combined.img.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

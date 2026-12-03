@@ -74,5 +74,25 @@ def patch(source):
     return replace(source, 'CMD_INSTALL="apk add --allow-untrusted"', 'CMD_INSTALL="apk add"')
 
 
+def patch_controller(source):
+    old = '"/tmp/run/istore-meta/meta"'
+    if source.count(old) != 2:
+        raise ValueError("unexpected upstream iStore metadata paths")
+    # Read APK metadata directly after reboot, with the init service disabled.
+    return source.replace(old, '"/lib/apk/meta"')
+
+
+def patch_init(source):
+    start = source.index("    local iface HASH")
+    end = source.index('    echo "{', start)
+    return source[:start] + """    local HASH
+    HASH=$(tr -d '-' < /proc/sys/kernel/random/uuid)
+    [ "${#HASH}" -eq 32 ] || return 1
+
+""" + source[end:]
+
+
 if __name__ == "__main__":
-    sys.stdout.write(patch(sys.stdin.read()))
+    mode = sys.argv[1] if len(sys.argv) == 2 else "is-opkg"
+    patcher = {"is-opkg": patch, "controller": patch_controller, "init": patch_init}[mode]
+    sys.stdout.write(patcher(sys.stdin.read()))

@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import socket
@@ -101,6 +102,41 @@ def add_data_partition(raw):
     run(["sgdisk", "--move-second-header", "--new=3:0:+64M", "--typecode=3:8300", str(raw)])
 
 
+def partition_field(raw, number, field):
+    result = run(["sgdisk", f"--info={number}", str(raw)], capture_output=True, text=True)
+    for line in result.stdout.splitlines():
+        if line.startswith(field + ":"):
+            return line.split(":", 1)[1].strip().split()[0].lower()
+    raise RuntimeError(f"Could not read GPT {field} from partition {number}")
+
+
+def distinguish_efi_copy(raw, work):
+    old_root = partition_field(raw, 2, "Partition unique GUID")
+    new_root = str(uuid.uuid4())
+    first = int(partition_field(raw, 1, "First sector"))
+    volume = f"{raw}@@{first * 512}"
+    menu = run(
+        ["mcopy", "-i", volume, "::/boot/grub/grub.cfg", "-"], capture_output=True
+    ).stdout
+    changed_menu, count = re.subn(
+        rb"PARTUUID=" + re.escape(old_root.encode()),
+        ("PARTUUID=" + new_root).encode(),
+        menu,
+        flags=re.IGNORECASE,
+    )
+    if count < 1:
+        raise RuntimeError("Public EFI fixture has no GPT root identity in its GRUB menu")
+    menu_path = work / "fixture-grub.cfg"
+    menu_path.write_bytes(changed_menu)
+    run(["mcopy", "-o", "-i", volume, str(menu_path), "::/boot/grub/grub.cfg"])
+    run([
+        "sgdisk", f"--disk-guid={uuid.uuid4()}", f"--partition-guid=1:{uuid.uuid4()}",
+        f"--partition-guid=2:{new_root}", str(raw),
+    ])
+    if partition_field(raw, 2, "Partition unique GUID") != new_root:
+        raise RuntimeError("Disposable EFI fixture did not acquire an independent root identity")
+
+
 class Guest:
     def __init__(self, work, image, key, uefi=False, secondary=None, boot_other=False, tap=None):
         self.directory = work
@@ -117,10 +153,12 @@ class Guest:
 
     def qemu_command(self, serial_path):
         nic = "virtio-net-pci" if self.uefi and not self.boot_other else "e1000"
-        kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+        acceleration = ["-accel", "tcg,thread=multi"]
+        if os.access("/dev/kvm", os.R_OK | os.W_OK):
+            acceleration = ["-accel", "kvm", *acceleration]
         command = [
             "qemu-system-x86_64", "-machine", "q35" if self.uefi else "pc",
-            "-accel", "kvm" if kvm else "tcg,thread=multi", "-cpu", "host" if kvm else "max",
+            *acceleration, "-cpu", "max",
             "-m", "2048", "-smp", "2", "-display", "none", "-monitor", "none",
             "-chardev", f"socket,id=uart,path={serial_path},server=on,wait=on",
             "-serial", "chardev:uart",
@@ -257,12 +295,13 @@ class Guest:
 
     def wait_remote(self, command, label, timeout):
         def probe():
-            result = subprocess.run(
-                self.ssh + ["sh -se"], input=command, capture_output=True, text=True, timeout=12
-            )
-            if result.returncode:
+            try:
+                result = subprocess.run(
+                    self.ssh + ["sh -se"], input=command, capture_output=True, text=True, timeout=12
+                )
+            except subprocess.TimeoutExpired:
                 return False
-            return True
+            return result.returncode == 0
         return wait_until(probe, label, timeout, self.stopped)
 
     def transfer(self, path, destination):
@@ -274,12 +313,25 @@ class Guest:
 
     def assert_http(self, url, needle, insecure=False):
         def probe():
-            command = ["curl", "--noproxy", "*", "-fsS", "--max-time", "4"]
+            command = [
+                "curl", "--noproxy", "*", "-isS", "--max-time", "4",
+                "--write-out", "\n%{http_code}",
+            ]
             if insecure:
                 command += ["--insecure"]  # This guest generates its own self-signed key.
             response = subprocess.run(command + [url], capture_output=True, text=True)
-            return response.returncode == 0 and needle in response.stdout.lower()
+            return response.returncode == 0 and luci_reply(response.stdout, needle)
         wait_until(probe, f"LuCI at {url}", 45, self.stopped)
+
+
+def luci_reply(response, needle):
+    page, _, status = response.rpartition("\n")
+    headers, _, body = page.partition("\n\n")
+    if needle.lower() not in body.lower():
+        return False
+    if status == "200":
+        return True
+    return status == "403" and "x-luci-login-required: yes" in headers.lower().splitlines()
 
 
 RUNTIME_CHECKS = """
@@ -322,6 +374,7 @@ test "$(awk '$5 == "/" {{ print $3; exit }}' /proc/self/mountinfo)" = "$(cat /sy
 
 
 def check_runtime(guest):
+    guest.remote("""test "$(uci -q get network.wan.proto)" = dhcp""")
     guest.wait_remote(
         """test "$(ifstatus wan | jsonfilter -e '@.up')" = true""",
         "WAN DHCP lease",
@@ -429,6 +482,8 @@ mount /dev/nvme0n1p3 /srv
 printf '%s\\n' 'synthetic release QA data' >/srv/sentinel
 sha256sum /srv/sentinel >/srv/sentinel.sha256
 block info /dev/nvme0n1p3 >/srv/partition-before
+sgdisk -i 2 /dev/nvme0n1 | awk '/^Partition unique GUID:/ {print $4}' >/srv/root-id-before
+test -s /srv/root-id-before
 cat /proc/sys/kernel/random/boot_id >/srv/boot-before
 uci set system.@system[0].description='public firmware upgrade QA'
 uci commit system
@@ -451,7 +506,15 @@ rm -f /tmp/layout-mismatch.img.gz
 echo "Mismatched geometry refused before writing"
 """)
     guest.transfer(target, "/tmp/validated-upgrade.img.gz")
-    guest.remote("sysupgrade -T /tmp/validated-upgrade.img.gz\n")
+    guest.remote("""
+set -eu
+sysupgrade -T /tmp/validated-upgrade.img.gz
+if sysupgrade -T -p /tmp/validated-upgrade.img.gz >/tmp/erase-layout.log 2>&1; then
+    echo "Unexpected acceptance of an upgrade with preservation disabled"
+    exit 1
+fi
+grep -Eiq 'preserv|partition' /tmp/erase-layout.log
+""")
     previous_boot = guest.remote("cat /proc/sys/kernel/random/boot_id\n").strip()
     rerun = subprocess.run(
         guest.ssh + ["sysupgrade /tmp/validated-upgrade.img.gz"],
@@ -472,6 +535,7 @@ test "$(uci get system.@system[0].description)" = 'public firmware upgrade QA'
 mount /dev/nvme0n1p3 /srv
 sha256sum -c /srv/sentinel.sha256
 block info /dev/nvme0n1p3 | cmp -s /srv/partition-before -
+sgdisk -i 2 /dev/nvme0n1 | awk '/^Partition unique GUID:/ {print $4}' | cmp -s /srv/root-id-before -
 echo "Upgrade replaced rootfs and preserved config and the third partition"
 """)
 
@@ -488,12 +552,14 @@ def harness(arguments, work):
     key = work / "vm-key"
     run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "isolated-vm", "-f", str(key)])
     baseline_image = baseline(work)
-    secondary = work / "reference.raw"
-    extract(baseline_image, secondary)
-
     primary = work / "efi.raw"
+    secondary = work / "second-efi.raw"
     extract(arguments.efi, primary)
-    add_data_partition(primary)
+    extract(arguments.previous or arguments.efi, secondary)
+    if partition_field(primary, 2, "Partition unique GUID") == partition_field(
+        secondary, 2, "Partition unique GUID"
+    ):
+        distinguish_efi_copy(secondary, work)
 
     with pppoe_peer(work) as tap, Guest(
         work / "efi", primary, key, uefi=True, secondary=secondary, tap=tap
@@ -505,20 +571,15 @@ def harness(arguments, work):
         check_istore(guest)
 
     with Guest(work / "efi-usb", primary, key, uefi=True, secondary=secondary, boot_other=True) as guest:
-        check_root(guest, "sda2", size=False)
+        check_root(guest, "sda2")
 
-    upgrade_source = primary
-    if arguments.previous and digest(arguments.previous) != digest(arguments.efi):
-        upgrade_source = work / "previous.raw"
-        extract(arguments.previous, upgrade_source)
-        add_data_partition(upgrade_source)
-    with Guest(work / "efi-upgrade", upgrade_source, key, uefi=True, secondary=secondary) as guest:
+    add_data_partition(secondary)
+    with Guest(work / "efi-upgrade", secondary, key, uefi=True, secondary=primary) as guest:
         check_root(guest, "nvme0n1p2")
         upgrade(guest, arguments.efi, baseline_image)
 
     primary.unlink()
-    if upgrade_source != primary:
-        upgrade_source.unlink()
+    secondary.unlink()
 
     bios = work / "bios.raw"
     extract(arguments.bios, bios)

@@ -46,6 +46,22 @@ class IStoreTests(unittest.TestCase):
             else:
                 self.assertEqual(result.returncode, 1)
 
+    def test_runtime_metadata_is_available_after_reboot(self):
+        for target, relpath, expected, absent in (
+            ("controller", "luasrc/controller/store.lua", '"/lib/apk/meta"', '"/tmp/run/istore-meta/meta"'),
+            ("init", "root/etc/init.d/istore", "/proc/sys/kernel/random/uuid", "/sys/class/net/"),
+        ):
+            original = Path(UPSTREAM) / "luci/luci-app-store" / relpath
+            result = subprocess.run(
+                [sys.executable, HERE / "patch_runtime.py", target],
+                input=original.read_text(),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn(expected, result.stdout)
+            self.assertNotIn(absent, result.stdout)
+
     def test_store_key_stays_out_of_global_apk_trust(self):
         self.assertIn('apk --keys-dir "$key_dir" "$@"', self.patched)
         self.assertIn('/usr/share/istore/keys/istore.pem', self.patched)
