@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+out=$(realpath -- "${1:?output directory required}")
+cd "$out"
+[[ $GITHUB_EVENT_NAME == 'schedule' || $GITHUB_EVENT_NAME == 'workflow_dispatch' ]]
+[[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" ]]
+sha256sum --check SHA256SUMS
+version=$(cat build-version)
+[[ $version =~ ^[0-9]{2}\.[0-9]{2}\.[0-9]+-[0-9a-f]{12}$ ]]
+tag="enhanced-$version"
+expected_prefix="immortalwrt-$version-x86-64-generic-ext4-"
+[[ -s "${expected_prefix}combined-efi.img.gz" && -s "${expected_prefix}combined.img.gz" ]]
+grep -Fqx "Source revision: $GITHUB_SHA" build-source.txt
+
+existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+    --jq ".[] | select(.tag_name == \"$tag\") | [.id, .draft] | @tsv")
+if [[ -n $existing ]]; then
+    read -r id draft <<<"$existing"
+    if [[ $draft == false ]]; then
+        echo "These build inputs have already been published ($tag)."
+        exit 0
+    fi
+    # An interrupted upload can leave a draft. Its unverified assets are
+    # replaced in the draft only, and the previous release stays available.
+    gh release delete "$tag" --yes --repo "$GITHUB_REPOSITORY"
+fi
+
+gh release create "$tag" --draft --target "$GITHUB_SHA" --title "ImmortalWrt x86 增强版 $version" \
+    --notes "根据 ImmortalWrt ${version%-*} 正式版构建。EFI 与 Legacy BIOS 镜像均为 ext4，系统分区 4 GiB。请先核对 SHA256SUMS，再按照 README 选择镜像。构建清单、输入锁定和对应源码随版本提供。" \
+    --repo "$GITHUB_REPOSITORY"
+
+assets=( *.img.gz SHA256SUMS build-version build-source.txt build-lock.json packages.json firmware.manifest \
+    feeds.buildinfo config.buildinfo istore-sources.json upstream-sha256sums upstream-sha256sums.sig )
+gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY"
+release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id")
+remote=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id")
+for asset in "${assets[@]}"; do
+    local_digest=$(sha256sum "$asset" | cut -d' ' -f1)
+    server_digest=$(jq -r --arg asset "$asset" '.assets[] | select(.name==$asset) | .digest' <<<"$remote")
+    [[ "sha256:$local_digest" == "$server_digest" ]]
+done
+
+gh release edit "$tag" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,isDraft,tagName

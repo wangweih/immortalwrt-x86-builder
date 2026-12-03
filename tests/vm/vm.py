@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""Boot and upgrade public firmware in disposable x86 QEMU guests."""
+import argparse
+import contextlib
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+import uuid
+
+
+BASELINE = (
+    "https://downloads.immortalwrt.org/releases/25.12.2/targets/x86/64/"
+    "immortalwrt-25.12.2-x86-64-generic-ext4-combined-efi.img.gz"
+)
+BASELINE_SHA256 = "63321cd582c61ce0d7cc62823b1594e3401037550e7b3a3c03c4b18c8f368545"
+MIB = 1024 * 1024
+
+
+def inflate_sparse(compressed, destination):
+    zeros = bytes(MIB)
+    with gzip.GzipFile(fileobj=compressed) as source, destination.open("wb") as image:
+        while chunk := source.read(MIB):
+            if chunk == zeros[:len(chunk)]:
+                image.seek(len(chunk), os.SEEK_CUR)
+            else:
+                image.write(chunk)
+        image.truncate()
+
+
+def extract(image, raw):
+    with image.open("rb") as source:
+        inflate_sparse(source, raw)
+
+
+def digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def wait_until(probe, label, timeout, failure=lambda: False):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and not failure():
+        result = probe()
+        if result:
+            return result
+        time.sleep(1)
+    raise RuntimeError(f"Timed out waiting for {label}")
+
+
+def available_ports():
+    with socket.socket() as ssh, socket.socket() as http, socket.socket() as https:
+        for listener in (ssh, http, https):
+            listener.bind(("127.0.0.1", 0))
+        return tuple(listener.getsockname()[1] for listener in (ssh, http, https))
+
+
+def run(command, **options):
+    return subprocess.run(command, check=True, **options)
+
+
+def baseline(work):
+    cached = os.environ.get("VM_BASELINE_EFI_IMG_GZ")
+    archive = Path(cached) if cached else work / "official-25.12.2-efi.img.gz"
+    if not cached:
+        with urllib.request.urlopen(BASELINE, timeout=90) as source, archive.open("wb") as target:
+            shutil.copyfileobj(source, target)
+    if digest(archive) != BASELINE_SHA256:
+        raise RuntimeError("Official baseline fixture SHA-256 does not match")
+    return archive
+
+
+def ovmf():
+    code = os.environ.get("OVMF_CODE")
+    variables = os.environ.get("OVMF_VARS")
+    if code and variables:
+        return (Path(code), Path(variables))
+    for folder, code_file, variable_file in (
+        ("/usr/share/OVMF", "OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"),
+        ("/usr/share/OVMF", "OVMF_CODE.fd", "OVMF_VARS.fd"),
+        ("/opt/homebrew/share/qemu", "edk2-x86_64-code.fd", "edk2-i386-vars.fd"),
+    ):
+        paths = (Path(folder, code_file), Path(folder, variable_file))
+        if all(path.exists() for path in paths):
+            return paths
+    raise RuntimeError("OVMF not found. Install ovmf or set OVMF_CODE and OVMF_VARS")
+
+
+def add_data_partition(raw):
+    with raw.open("r+b") as disk:
+        disk.truncate(6 * 1024 * MIB)
+    run(["sgdisk", "--move-second-header", "--new=3:0:+64M", "--typecode=3:8300", str(raw)])
+
+
+class Guest:
+    def __init__(self, work, image, key, uefi=False, secondary=None, boot_other=False, tap=None):
+        self.directory = work
+        self.image = image
+        self.key = key
+        self.uefi = uefi
+        self.secondary = secondary
+        self.boot_other = boot_other
+        self.tap = tap
+        self.ssh_port, self.http_port, self.https_port = available_ports()
+        self.serial_data = bytearray()
+        self.resources = contextlib.ExitStack()
+        self.process = None
+
+    def qemu_command(self, serial_path):
+        nic = "virtio-net-pci" if self.uefi and not self.boot_other else "e1000"
+        kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+        command = [
+            "qemu-system-x86_64", "-machine", "q35" if self.uefi else "pc",
+            "-accel", "kvm" if kvm else "tcg,thread=multi", "-cpu", "host" if kvm else "max",
+            "-m", "2048", "-smp", "2", "-display", "none", "-monitor", "none",
+            "-chardev", f"socket,id=uart,path={serial_path},server=on,wait=on",
+            "-serial", "chardev:uart",
+            "-netdev", (
+                "user,id=lan,restrict=on,net=192.168.1.0/24,dhcpstart=192.168.1.100,"
+                f"hostfwd=tcp:127.0.0.1:{self.ssh_port}-192.168.1.1:22,"
+                f"hostfwd=tcp:127.0.0.1:{self.http_port}-192.168.1.1:80,"
+                f"hostfwd=tcp:127.0.0.1:{self.https_port}-192.168.1.1:443"
+            ),
+            "-device", f"{nic},netdev=lan,mac=52:54:00:40:01:01",
+            "-netdev", "user,id=wan,net=10.0.2.0/24",
+            "-device", f"{nic},netdev=wan,mac=52:54:00:40:01:02",
+        ]
+        disk = str(self.image).replace(",", ",,")
+        command += ["-drive", f"format=raw,if=none,id=primary,file={disk}"]
+        if self.uefi:
+            code, variables = ovmf()
+            nvram = self.directory / "OVMF_VARS.fd"
+            shutil.copyfile(variables, nvram)
+            index = 2 if self.boot_other else 1
+            command += [
+                "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
+                "-drive", f"if=pflash,format=raw,file={nvram}",
+                "-device", f"nvme,drive=primary,serial=LAB-X86-NVME,bootindex={index}",
+            ]
+        else:
+            command += ["-device", "ide-hd,drive=primary,bootindex=1"]
+        if self.secondary:
+            disk = str(self.secondary).replace(",", ",,")
+            index = 1 if self.boot_other else 2
+            command += [
+                "-device", "qemu-xhci,id=xhci",
+                "-drive", f"format=raw,if=none,id=secondary,file={disk},snapshot=on",
+                "-device", f"usb-storage,bus=xhci.0,drive=secondary,bootindex={index}",
+            ]
+        if self.tap:
+            command += [
+                "-netdev", f"tap,id=ppp,ifname={self.tap},script=no,downscript=no",
+                "-device", "e1000,netdev=ppp,mac=52:54:00:40:01:03",
+            ]
+        return command
+
+    def __enter__(self):
+        self.directory.mkdir()
+        short = Path(self.resources.enter_context(tempfile.TemporaryDirectory(prefix="wrt-")))
+        serial_path = short / "uart"
+        serial_log = self.resources.enter_context((self.directory / "serial.log").open("wb"))
+        qemu_log = self.resources.enter_context((self.directory / "qemu.log").open("wb"))
+        try:
+            self.process = subprocess.Popen(
+                self.qemu_command(serial_path), stdout=qemu_log, stderr=subprocess.STDOUT
+            )
+            self.resources.callback(self.stop_process)
+            self.serial = self.resources.enter_context(socket.socket(socket.AF_UNIX))
+            wait_until(serial_path.exists, "QEMU serial socket", 15, self.stopped)
+            self.serial.connect(str(serial_path))
+            reader = threading.Thread(target=self.read_serial, args=(serial_log,), daemon=True)
+            reader.start()
+            self.resources.callback(reader.join, 5)
+            self.resources.callback(self.shutdown_serial)
+            self.install_test_key()
+            return self
+        except BaseException:
+            self.close()
+            raise
+
+    def stopped(self):
+        return self.process.poll() is not None
+
+    def stop_process(self):
+        if self.stopped():
+            return
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+    def shutdown_serial(self):
+        with contextlib.suppress(OSError):
+            self.serial.shutdown(socket.SHUT_RDWR)
+
+    def read_serial(self, log):
+        with contextlib.suppress(OSError, ValueError):
+            while data := self.serial.recv(4096):
+                log.write(data)
+                log.flush()
+                self.serial_data.extend(data)
+
+    def close(self):
+        self.resources.close()
+
+    def __exit__(self, *_):
+        self.close()
+
+    @property
+    def ssh(self):
+        return [
+            "ssh", "-F", "/dev/null", "-i", str(self.key), "-p", str(self.ssh_port),
+            "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "LogLevel=ERROR",
+            "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new",
+            "-o", f"UserKnownHostsFile={self.directory / 'known-hosts'}",
+            "-o", "GlobalKnownHostsFile=/dev/null", "root@127.0.0.1",
+        ]
+
+    def install_test_key(self):
+        key = shlex.quote(self.key.with_suffix(".pub").read_text().strip())
+        command = (
+            "umask 077; mkdir -p /etc/dropbear; printf '%s\\n' " + key
+            + " >/etc/dropbear/authorized_keys; "
+            "test -r /etc/openwrt_release && printf '%s%s\\n' SERIAL_ READY"
+        )
+
+        def provision():
+            if b"\nSERIAL_READY\r\n" in self.serial_data or b"\nSERIAL_READY\n" in self.serial_data:
+                return True
+            self.serial.sendall(("\r" + command + "\r").encode())
+            return False
+
+        wait_until(provision, "OpenWrt serial shell", 145, self.stopped)
+        self.wait_remote("true", "SSH on the isolated LAN", timeout=100)
+
+    def remote(self, command, timeout=180):
+        result = subprocess.run(
+            self.ssh + ["sh -se"], input=command, capture_output=True, text=True, timeout=timeout
+        )
+        if result.returncode:
+            raise RuntimeError(f"Guest check failed ({result.returncode}):\n{command}\n"
+                               f"{result.stdout}{result.stderr}")
+        if result.stdout:
+            print(result.stdout, end="", flush=True)
+        return result.stdout
+
+    def wait_remote(self, command, label, timeout):
+        def probe():
+            result = subprocess.run(
+                self.ssh + ["sh -se"], input=command, capture_output=True, text=True, timeout=12
+            )
+            if result.returncode:
+                return False
+            return True
+        return wait_until(probe, label, timeout, self.stopped)
+
+    def transfer(self, path, destination):
+        with path.open("rb") as contents:
+            run(self.ssh + ["cat >" + shlex.quote(destination)], stdin=contents, timeout=280)
+        measured = self.remote("sha256sum " + shlex.quote(destination)).split()[0]
+        if measured != digest(path):
+            raise RuntimeError(f"Guest transfer checksum mismatch for {path.name}")
+
+    def assert_http(self, url, needle, insecure=False):
+        def probe():
+            command = ["curl", "--noproxy", "*", "-fsS", "--max-time", "4"]
+            if insecure:
+                command += ["--insecure"]  # This guest generates its own self-signed key.
+            response = subprocess.run(command + [url], capture_output=True, text=True)
+            return response.returncode == 0 and needle in response.stdout.lower()
+        wait_until(probe, f"LuCI at {url}", 45, self.stopped)
+
+
+RUNTIME_CHECKS = """
+set -eu
+test "$(uci -q get network.lan.ipaddr | cut -d/ -f1)" = 192.168.1.1
+test "$(uci -q get network.wan.proto)" = dhcp
+case "$(ifstatus wan | jsonfilter -e '@["ipv4-address"][0].address')" in 10.0.2.*) ;; *) exit 1;; esac
+test "$(uci -q get dhcp.lan.interface)" = lan
+pidof dnsmasq >/dev/null
+nslookup downloads.immortalwrt.org 127.0.0.1 >/dev/null
+fw4 -q check
+for pkg in luci luci-app-store luci-app-openclash luci-app-zerotier ddns-scripts-aliyun dockerd ppp-mod-pppoe; do
+    apk info -e "$pkg" >/dev/null
+done
+for service in openclash zerotier ddns dockerd containerd istore tasks ttyd miniupnpd mwan3; do
+    if test -x "/etc/init.d/$service" && "/etc/init.d/$service" enabled; then
+        echo "Unexpected startup service: $service"
+        exit 1
+    fi
+done
+for process in clash_meta zerotier-one dockerd ttyd; do
+    if pidof "$process" >/dev/null; then echo "Unexpected active process: $process"; exit 1; fi
+done
+test -z "$(uci -q get network.wan.username || true)"
+test -z "$(uci -q get network.wan.password || true)"
+echo "LAN, WAN DHCP, LAN DNS, firewall, enhanced packages and service defaults passed"
+"""
+
+
+def check_root(guest, disk, efi=True, size=True):
+    boot = "test -d" if efi else "test ! -d"
+    command = f"""
+set -eu
+{boot} /sys/firmware/efi
+test "$(awk '$5 == "/" {{ print $3; exit }}' /proc/self/mountinfo)" = "$(cat /sys/class/block/{disk}/dev)"
+"""
+    if size:
+        command += f'test "$(cat /sys/class/block/{disk}/size)" = 8388608\n'
+    guest.remote(command + f'echo "Boot mode and root device {disk} passed"\n')
+
+
+def check_runtime(guest):
+    guest.wait_remote(
+        """test "$(ifstatus wan | jsonfilter -e '@.up')" = true""",
+        "WAN DHCP lease",
+        timeout=75,
+    )
+    guest.remote(RUNTIME_CHECKS)
+    guest.assert_http(f"https://127.0.0.1:{guest.https_port}/cgi-bin/luci/", "luci", insecure=True)
+
+
+@contextlib.contextmanager
+def pppoe_peer(work):
+    if os.environ.get("VM_TEST_PPPOE") != "1":
+        print("PPPoE link test omitted. Set VM_TEST_PPPOE=1 on a Linux host with pppoe and sudo.")
+        yield None
+        return
+    tag = uuid.uuid4().hex[:8]
+    options = work / "pppoe-options"
+    options.write_text("noauth\nnodefaultroute\nnoproxyarp\nmtu 1492\nmru 1492\n")
+    script = Path(__file__).with_name("pppoe.sh")
+    tap = f"wt{tag}"
+    namespace = f"wn{tag}"
+    arguments = [namespace, tap, f"wb{tag}", f"wv{tag}", f"wp{tag}", str(options)]
+    with (work / "pppoe.log").open("wb") as log:
+        proc = subprocess.Popen(["bash", str(script), "start", *arguments], stdout=log, stderr=log)
+        try:
+            def peer_ready():
+                tasks = subprocess.run(
+                    ["sudo", "-n", "ip", "netns", "exec", namespace, "pgrep", "-x", "pppoe-server"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                return tasks.returncode == 0
+
+            wait_until(peer_ready, "isolated PPPoE peer", 20, lambda: proc.poll() is not None)
+            yield tap
+        finally:
+            subprocess.run(["bash", str(script), "stop", *arguments], check=True)
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=10)
+
+
+def check_pppoe(guest):
+    guest.remote("""
+set -eu
+for dev in /sys/class/net/eth*; do
+    if [ "$(cat "$dev/address")" = 52:54:00:40:01:03 ]; then
+        pppdev="$(basename "$dev")"
+        break
+    fi
+done
+test -n "$pppdev"
+uci -q batch <<EOF
+set network.vmqa=interface
+set network.vmqa.proto=pppoe
+set network.vmqa.device=$pppdev
+set network.vmqa.username=isolated-vm
+set network.vmqa.password=isolated-vm-test
+set network.vmqa.ipv6=0
+set network.vmqa.defaultroute=0
+EOF
+uci commit network
+/etc/init.d/network reload
+ifup vmqa
+""")
+    guest.wait_remote(
+        """test "$(ifstatus vmqa | jsonfilter -e '@.up')" = true""",
+        "PPPoE session and IPCP negotiation", timeout=75,
+    )
+    guest.remote("""
+set -eu
+test "$(ifstatus vmqa | jsonfilter -e '@["ipv4-address"][0].address')" = 198.18.55.2
+ping -I pppoe-vmqa -c 2 -W 4 198.18.55.1
+ifdown vmqa
+uci delete network.vmqa
+uci commit network
+echo "Isolated PPPoE link negotiated and forwarded packets"
+""")
+
+
+def check_istore(guest):
+    guest.remote("""
+set -eu
+apk info -v | sort >/tmp/vm-store-inventory
+for cfg in network dhcp firewall; do uci export "$cfg" >"/tmp/vm-store-$cfg"; done
+/bin/is-opkg update
+for meta in app-meta-aria2 app-meta-rtp2httpd; do
+    if apk info -e "$meta" >/dev/null; then echo "Expected absent before test: $meta"; exit 1; fi
+    /bin/is-opkg install "$meta"
+    apk info -e "$meta" >/dev/null
+    /bin/is-opkg remove "$meta"
+    apk info -v | sort | cmp -s /tmp/vm-store-inventory -
+    for cfg in network dhcp firewall; do uci export "$cfg" | cmp -s "/tmp/vm-store-$cfg" -; done
+    echo "iStore $meta install/removal restored package and UCI inventory"
+done
+""", timeout=360)
+
+
+def upgrade(guest, target, mismatch):
+    guest.remote("""
+set -eu
+test -b /dev/nvme0n1p3
+mkdir -p /srv
+mkfs.ext4 -q /dev/nvme0n1p3
+mount /dev/nvme0n1p3 /srv
+printf '%s\\n' 'synthetic release QA data' >/srv/sentinel
+sha256sum /srv/sentinel >/srv/sentinel.sha256
+block info /dev/nvme0n1p3 >/srv/partition-before
+cat /proc/sys/kernel/random/boot_id >/srv/boot-before
+uci set system.@system[0].description='public firmware upgrade QA'
+uci commit system
+touch /usr/share/upgrade-root-rewrite-proof
+sync
+""")
+    guest.transfer(mismatch, "/tmp/layout-mismatch.img.gz")
+    guest.remote("""
+set -eu
+dd if=/dev/nvme0n1 bs=512 count=63 2>/dev/null | sha256sum >/tmp/table-before
+if sysupgrade -T /tmp/layout-mismatch.img.gz >/tmp/layout-check.log 2>&1; then
+    echo "Unexpected acceptance of a different root partition size"
+    exit 1
+fi
+cat /tmp/layout-check.log
+grep -Eiq 'layout|partition' /tmp/layout-check.log
+dd if=/dev/nvme0n1 bs=512 count=63 2>/dev/null | sha256sum | cmp -s /tmp/table-before -
+sha256sum -c /srv/sentinel.sha256
+rm -f /tmp/layout-mismatch.img.gz
+echo "Mismatched geometry refused before writing"
+""")
+    guest.transfer(target, "/tmp/validated-upgrade.img.gz")
+    guest.remote("sysupgrade -T /tmp/validated-upgrade.img.gz\n")
+    previous_boot = guest.remote("cat /proc/sys/kernel/random/boot_id\n").strip()
+    rerun = subprocess.run(
+        guest.ssh + ["sysupgrade /tmp/validated-upgrade.img.gz"],
+        capture_output=True, text=True, timeout=175,
+    )
+    (guest.directory / "sysupgrade.log").write_text(rerun.stdout + rerun.stderr)
+    if rerun.returncode not in (0, 255):
+        raise RuntimeError("sysupgrade did not start")
+    guest.wait_remote(
+        f"test \"$(cat /proc/sys/kernel/random/boot_id)\" != {shlex.quote(previous_boot)}",
+        "reboot following in-place sysupgrade", timeout=270,
+    )
+    check_root(guest, "nvme0n1p2")
+    guest.remote("""
+set -eu
+test ! -e /usr/share/upgrade-root-rewrite-proof
+test "$(uci get system.@system[0].description)" = 'public firmware upgrade QA'
+mount /dev/nvme0n1p3 /srv
+sha256sum -c /srv/sentinel.sha256
+block info /dev/nvme0n1p3 | cmp -s /srv/partition-before -
+echo "Upgrade replaced rootfs and preserved config and the third partition"
+""")
+
+
+def copy_logs(source, destination):
+    destination.mkdir(parents=True, exist_ok=True)
+    for path in sorted([*source.glob("*/*.log"), *source.glob("*.log")]):
+        target = destination if path.parent == source else destination / path.parent.name
+        target.mkdir(exist_ok=True)
+        shutil.copyfile(path, target / path.name)
+
+
+def harness(arguments, work):
+    key = work / "vm-key"
+    run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "isolated-vm", "-f", str(key)])
+    baseline_image = baseline(work)
+    secondary = work / "reference.raw"
+    extract(baseline_image, secondary)
+
+    primary = work / "efi.raw"
+    extract(arguments.efi, primary)
+    add_data_partition(primary)
+
+    with pppoe_peer(work) as tap, Guest(
+        work / "efi", primary, key, uefi=True, secondary=secondary, tap=tap
+    ) as guest:
+        check_root(guest, "nvme0n1p2")
+        check_runtime(guest)
+        if tap:
+            check_pppoe(guest)
+        check_istore(guest)
+
+    with Guest(work / "efi-usb", primary, key, uefi=True, secondary=secondary, boot_other=True) as guest:
+        check_root(guest, "sda2", size=False)
+
+    upgrade_source = primary
+    if arguments.previous and digest(arguments.previous) != digest(arguments.efi):
+        upgrade_source = work / "previous.raw"
+        extract(arguments.previous, upgrade_source)
+        add_data_partition(upgrade_source)
+    with Guest(work / "efi-upgrade", upgrade_source, key, uefi=True, secondary=secondary) as guest:
+        check_root(guest, "nvme0n1p2")
+        upgrade(guest, arguments.efi, baseline_image)
+
+    primary.unlink()
+    if upgrade_source != primary:
+        upgrade_source.unlink()
+
+    bios = work / "bios.raw"
+    extract(arguments.bios, bios)
+    with Guest(work / "bios", bios, key) as guest:
+        check_root(guest, "sda2", efi=False)
+        check_runtime(guest)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("efi", type=Path)
+    parser.add_argument("bios", type=Path)
+    parser.add_argument("previous", type=Path, nargs="?")
+    arguments = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="immortalwrt-x86-vm-") as temporary:
+        work = Path(temporary)
+        try:
+            harness(arguments, work)
+        except Exception:
+            for log in sorted([*work.glob("*/*.log"), *work.glob("*.log")]):
+                print(f"--- {log.parent.name}/{log.name} ---", file=sys.stderr)
+                print(log.read_bytes()[-7000:].decode(errors="replace"), file=sys.stderr)
+            raise
+        finally:
+            if log_dir := os.environ.get("VM_LOG_DIR"):
+                copy_logs(work, Path(log_dir))
+
+
+if __name__ == "__main__":
+    main()

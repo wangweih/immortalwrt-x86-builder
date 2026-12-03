@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Based on OpenWrt's lib/upgrade/do_stage2, with checked platform writes.
+
+. /lib/functions.sh
+
+include /lib/upgrade
+
+v "Performing system upgrade..."
+platform_do_upgrade "$IMAGE" || {
+	v "Firmware write failed. No configuration backup was copied. Inspect the console before rebooting."
+	exit 1
+}
+
+if [ -n "$UPGRADE_BACKUP" ]; then
+	platform_copy_config || {
+		v "Firmware was written, but copying the configuration backup failed."
+		exit 1
+	}
+fi
+
+v "Upgrade completed"
+sleep 1
+v "Rebooting system..."
+umount -a
+reboot -f
+sleep 5
+echo b 2>/dev/null >/proc/sysrq-trigger

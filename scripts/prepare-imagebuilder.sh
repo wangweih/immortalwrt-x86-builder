@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -euo pipefail
+
+if [[ $# != 2 || ! $2 =~ ^[0-9a-f]{12}$ ]]; then
+    printf 'Usage: %s IMAGEBUILDER_DIR BUILD_ID (12 lowercase hex digits)\n' "$0" >&2
+    exit 2
+fi
+
+project_dir=$(cd "$(dirname "$0")/.." && pwd)
+builder=$(cd "$1" && pwd)
+build_id=$2
+modules=/usr/lib/grub/x86_64-efi
+image_dir="$builder/target/linux/x86/image"
+efi=$(find "$builder/staging_dir" -path '*/image/grub2/bootx64.efi' -type f)
+[[ -f "$efi" && -f "$modules/regexp.mod" ]]
+command -v grub-mkimage >/dev/null
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cat >"$work/grub-early.cfg" <<'GRUB'
+if regexp --set=1:boot_part '^\(([^)]+)\)' "$cmdpath"; then
+    set root="$boot_part"
+    set prefix="($root)/boot/grub"
+    configfile "$prefix/grub.cfg"
+fi
+GRUB
+
+# EFI provides cmdpath for the launched executable. Use this device even when
+# multiple disks have a GRUB configuration and the same FAT filesystem label.
+grub-mkimage -O x86_64-efi -d "$modules" -c "$work/grub-early.cfg" \
+    -p /boot/grub -o "$work/bootx64.efi" \
+    boot configfile fat linux normal part_gpt regexp serial terminal test reboot efi_gop
+install -m 0644 "$work/bootx64.efi" "$efi"
+
+# Place per-build identities after the upstream defaults in include/image.mk.
+# ptgen derives root partition UUID by changing the disk GUID's 00 suffix to 02.
+python3 - "$image_dir" "$builder/scripts/gen_image_generic.sh" "$build_id" <<'PY'
+from pathlib import Path
+import sys
+
+image_dir, gen_image, build_id = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+makefile = image_dir / "Makefile"
+config = image_dir / "grub-efi.cfg"
+text = makefile.read_text()
+menu = config.read_text()
+generator = gen_image.read_text()
+
+def replace_once(value, old, new):
+    if value.count(old) != 1:
+        raise SystemExit(f"Unsupported upstream x86 image recipe: expected one {old!r}")
+    return value.replace(old, new, 1)
+
+text = replace_once(
+    text,
+    "include $(INCLUDE_DIR)/image.mk\n",
+    "include $(INCLUDE_DIR)/image.mk\n"
+    f"IMG_PART_SIGNATURE := {build_id[:8]}\n"
+    f"IMG_PART_DISKGUID := 74f4c6a2-181d-4c65-80{build_id[:2]}-{build_id[2:]}00\n",
+)
+text = replace_once(
+    text,
+    'PADDING="1" SIGNATURE="$(IMG_PART_SIGNATURE)"',
+    'KERNELPARTTYPE="$(if $(filter $(1),efi),ef,83)" '
+    'PADDING="1" SIGNATURE="$(IMG_PART_SIGNATURE)"',
+)
+menu = replace_once(menu, "search -l kernel -s root\n", "")
+# Keep the candidate invisible to older media that searches globally for "kernel".
+generator = replace_once(
+    generator,
+    "mkfs.fat --invariant -n kernel -C",
+    f"mkfs.fat --invariant -n X86{build_id[:8].upper()} -C",
+)
+makefile.write_text(text)
+config.write_text(menu)
+gen_image.write_text(generator)
+PY
+
+install -D -m 0755 "$project_dir/patches/platform-guard.sh" \
+    "$builder/public-files/lib/upgrade/platform.sh"
+install -D -m 0755 "$project_dir/patches/do_stage2" \
+    "$builder/public-files/lib/upgrade/do_stage2"

@@ -1,0 +1,132 @@
+name: Build ImmortalWrt x86 Enhanced
+
+on:
+  schedule:
+    - cron: '17 21 * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to Releases after all checks
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - 'config/**'
+      - 'files/**'
+      - 'packages/**'
+      - 'patches/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: enhanced-x86-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check repository, build scripts and regression tests
+        run: |
+          python3 scripts/release.py git-audit
+          python3 -m unittest discover -s tests
+          for script in scripts/*.sh tests/*.sh; do bash -n "$script"; done
+          bash tests/test-upgrade.sh
+
+  build:
+    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install ImageBuilder dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy build-essential bzip2 file gawk gettext libncurses-dev \
+            libssl-dev python3 rsync unzip zlib1g-dev zstd grub-efi-amd64-bin fakeroot \
+            libelf-dev swig xsltproc
+      - name: Build both firmware images
+        run: bash scripts/build.sh dist
+      - name: Audit unpacked firmware
+        run: bash scripts/audit-images.sh "$PWD"/dist/*-combined-efi.img.gz "$PWD"/dist/*-combined.img.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: immortalwrt-x86-enhanced
+          path: dist/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: immortalwrt-x86-enhanced
+          path: dist
+      - name: Install VM test dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy qemu-system-x86 qemu-utils ovmf gdisk e2fsprogs \
+            openssh-client pppoe ppp iproute2 mtools
+      - name: Boot and exercise both images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VM_LOG_DIR: ${{ runner.temp }}/vm-logs
+          VM_TEST_PPPOE: '1'
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          previous="$RUNNER_TEMP/previous-release"
+          mkdir "$previous"
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq 'first(.[] | select(.draft == false and .prerelease == false) | .tag_name) // empty')
+          if [[ -n $tag ]]; then
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$previous" \
+              --pattern '*-combined-efi.img.gz' --pattern 'SHA256SUMS'
+            (cd "$previous" && sha256sum --check --ignore-missing SHA256SUMS)
+            bash scripts/test-images.sh "$PWD"/dist/*-combined-efi.img.gz "$PWD"/dist/*-combined.img.gz \
+              "$previous"/*-combined-efi.img.gz
+          else
+            bash scripts/test-images.sh "$PWD"/dist/*-combined-efi.img.gz "$PWD"/dist/*-combined.img.gz
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: virtual-machine-logs
+          path: ${{ runner.temp }}/vm-logs
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    needs: smoke
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: immortalwrt-x86-enhanced
+          path: dist
+      - name: Publish verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash scripts/publish.sh dist

@@ -1,0 +1,10 @@
+#!/bin/sh
+[ -e /etc/public-enhanced-initialized ] && exit 0
+
+uci -q get luci.main >/dev/null || exit 1
+uci set luci.main.lang='zh_cn'
+uci set luci.main.mediaurlbase='/luci-static/bootstrap'
+uci commit luci
+
+# The marker is kept during an upgrade so first-boot preferences run once.
+touch /etc/public-enhanced-initialized
