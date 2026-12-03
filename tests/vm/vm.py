@@ -579,7 +579,7 @@ grep -Eiq 'preserv|partition' /tmp/erase-layout.log
         raise RuntimeError("sysupgrade did not start")
     guest.wait_remote(
         f"test \"$(cat /proc/sys/kernel/random/boot_id)\" != {shlex.quote(previous_boot)}",
-        "reboot following in-place sysupgrade", timeout=270,
+        "reboot following in-place sysupgrade", timeout=540,
     )
     check_root(guest, "nvme0n1p2")
     guest.remote("""

@@ -1,0 +1,88 @@
+name: Verify the audited first release candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: enhanced-x86-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: github.repository == 'wangweih/immortalwrt-x86-builder' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Confirm build and unpacked image audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47165497900" |
+            jq -e '.head_branch == "main" and .head_sha == "c86629bab93d03bbd6c0c4e918b7ede9d6e4db08"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/144464616330" |
+            jq -e '.conclusion == "success" and any(.steps[]; .name == "Audit unpacked firmware" and .conclusion == "success")'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: immortalwrt-x86-enhanced
+          path: dist
+          run-id: '47165497900'
+          github-token: ${{ github.token }}
+      - name: Verify the image bytes and build sources
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          grep -Fqx 'Source revision: c86629bab93d03bbd6c0c4e918b7ede9d6e4db08' dist/build-source.txt
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+
+          lock = json.loads(Path('dist/build-lock.json').read_text())
+          for name, expected in lock['builder_files'].items():
+              if hashlib.sha256(Path(name).read_bytes()).hexdigest() != expected:
+                  raise SystemExit(f'Firmware build input changed: {name}')
+          PY
+      - name: Install virtual test dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy qemu-system-x86 qemu-utils ovmf gdisk e2fsprogs \
+            openssh-client pppoe ppp iproute2 mtools
+      - name: Run the normal virtual machine acceptance suite
+        env:
+          VM_LOG_DIR: ${{ runner.temp }}/vm-logs
+          VM_TEST_PPPOE: '1'
+        run: bash scripts/test-images.sh "$PWD"/dist/*-combined-efi.img.gz "$PWD"/dist/*-combined.img.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: virtual-machine-logs
+          path: ${{ runner.temp }}/vm-logs
+          retention-days: 7
+
+  publish:
+    needs: smoke
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: immortalwrt-x86-enhanced
+          path: dist
+          run-id: '47165497900'
+          github-token: ${{ github.token }}
+      - name: Publish the verified release candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: GITHUB_SHA=c86629bab93d03bbd6c0c4e918b7ede9d6e4db08 bash scripts/publish.sh dist
