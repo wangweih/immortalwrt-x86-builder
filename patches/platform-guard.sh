@@ -109,7 +109,11 @@ public_x86_prepare() {
 
 platform_check_image() (
 	local work
-	[ "$#" -eq 1 ] && [ "${SAVE_PARTITIONS:-1}" = 1 ] || return 1
+	[ "$#" -eq 1 ] || return 1
+	[ "${SAVE_PARTITIONS:-1}" = 1 ] || {
+		v 'Refusing upgrade: partition preservation is required.'
+		return 1
+	}
 	work="$(busybox mktemp -d /tmp/public-x86.XXXXXX)" || return 1
 	trap 'rm -rf "$work"' EXIT
 	public_x86_prepare "$1" "$work" || {
