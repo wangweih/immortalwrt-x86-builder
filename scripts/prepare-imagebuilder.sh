@@ -21,14 +21,14 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cat >"$work/grub-early.cfg" <<'GRUB'
 regexp --set=1:boot_part '^[(]([^)]+)[)]' "${fw_path}${cmdpath}"
-set root="$boot_part"
-set prefix="($root)/boot/grub"
-configfile "$prefix/grub.cfg"
+set root="${boot_part}"
+set prefix="(${root})/boot/grub"
+configfile "${prefix}/grub.cfg"
 GRUB
 
-# The EFI launcher exposes its path as fw_path on Ubuntu GRUB and cmdpath upstream. Use this device even when
-# multiple disks have a GRUB configuration and the same FAT filesystem label.
-# The embedded config runs before normal mode, where only simple commands work.
+# Ubuntu exposes the EFI launch path as fw_path, while upstream uses cmdpath.
+# Select that partition even when multiple disks have GRUB and share a label.
+# Embedded config uses the pre-normal parser: delimit variable names explicitly.
 grub-mkimage -O x86_64-efi -d "$modules" -c "$work/grub-early.cfg" \
     -p /boot/grub -o "$work/bootx64.efi" \
     boot configfile fat linux normal part_gpt regexp serial terminal test reboot efi_gop

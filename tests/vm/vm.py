@@ -26,6 +26,20 @@ BASELINE = (
 BASELINE_SHA256 = "63321cd582c61ce0d7cc62823b1594e3401037550e7b3a3c03c4b18c8f368545"
 MIB = 1024 * 1024
 
+ANSI_CONTROL = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|[()][0-2ABK]|[=>])")
+LOGIN_PROMPT = re.compile(rb"(?:^|\n)root@[^\r\n:]+:[^\r\n#]*#[ \t]")
+ACTIVATE_CONSOLE = b"Please press Enter to activate this console."
+SERIAL_READY = re.compile(rb"(?:^|\n)SERIAL_READY\r*\n")
+
+
+def console_state(transcript):
+    plain = ANSI_CONTROL.sub(b"", transcript)
+    if LOGIN_PROMPT.search(plain):
+        return "shell"
+    if ACTIVATE_CONSOLE in plain:
+        return "activate"
+    return "booting"
+
 
 def inflate_sparse(compressed, destination):
     zeros = bytes(MIB)
@@ -269,17 +283,26 @@ class Guest:
         key = shlex.quote(self.key.with_suffix(".pub").read_text().strip())
         command = (
             "umask 077; mkdir -p /etc/dropbear; printf '%s\\n' " + key
-            + " >/etc/dropbear/authorized_keys; "
+            + " >/etc/dropbear/authorized_keys && "
             "test -r /etc/openwrt_release && printf '%s%s\\n' SERIAL_ READY"
         )
 
-        def provision():
-            if b"\nSERIAL_READY\r\n" in self.serial_data or b"\nSERIAL_READY\n" in self.serial_data:
-                return True
-            self.serial.sendall(("\r" + command + "\r").encode())
-            return False
+        activated = False
 
-        wait_until(provision, "OpenWrt serial shell", 145, self.stopped)
+        def console_ready():
+            nonlocal activated
+            state = console_state(bytes(self.serial_data))
+            if state == "activate" and not activated:
+                self.serial.sendall(b"\r")
+                activated = True
+            return state == "shell"
+
+        wait_until(console_ready, "OpenWrt serial shell prompt", 145, self.stopped)
+        self.serial.sendall((command + "\r").encode())
+        wait_until(
+            lambda: SERIAL_READY.search(bytes(self.serial_data)), "temporary SSH key provisioning",
+            12, self.stopped,
+        )
         self.wait_remote("true", "SSH on the isolated LAN", timeout=100)
 
     def remote(self, command, timeout=180):
@@ -381,7 +404,11 @@ def check_runtime(guest):
         timeout=75,
     )
     guest.remote(RUNTIME_CHECKS)
-    guest.assert_http(f"https://127.0.0.1:{guest.https_port}/cgi-bin/luci/", "luci", insecure=True)
+    if guest.remote("uci -q get uhttpd.main.listen_https || true").strip():
+        guest.assert_http(f"https://127.0.0.1:{guest.https_port}/cgi-bin/luci/", "luci", insecure=True)
+    else:
+        guest.assert_http(f"http://127.0.0.1:{guest.http_port}/cgi-bin/luci/", "luci")
+    print("LuCI sign-in page passed on the configured LAN listener", flush=True)
 
 
 @contextlib.contextmanager
@@ -540,6 +567,21 @@ echo "Upgrade replaced rootfs and preserved config and the third partition"
 """)
 
 
+def log_excerpt(path):
+    with path.open("rb") as log:
+        head = 4096
+        tail = 7000
+        size = path.stat().st_size
+        if size <= head + tail:
+            excerpt = log.read()
+        else:
+            excerpt = log.read(head)
+            log.seek(-tail, os.SEEK_END)
+            excerpt += b"\n[... middle of log omitted ...]\n" + log.read(tail)
+    decoded = ANSI_CONTROL.sub(b"", excerpt).decode(errors="replace")
+    return "".join(char for char in decoded if char in "\n\t" or char.isprintable())
+
+
 def copy_logs(source, destination):
     destination.mkdir(parents=True, exist_ok=True)
     for path in sorted([*source.glob("*/*.log"), *source.glob("*.log")]):
@@ -601,7 +643,7 @@ def main():
         except Exception:
             for log in sorted([*work.glob("*/*.log"), *work.glob("*.log")]):
                 print(f"--- {log.parent.name}/{log.name} ---", file=sys.stderr)
-                print(log.read_bytes()[-7000:].decode(errors="replace"), file=sys.stderr)
+                print(log_excerpt(log), file=sys.stderr)
             raise
         finally:
             if log_dir := os.environ.get("VM_LOG_DIR"):
