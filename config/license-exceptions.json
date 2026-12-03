@@ -1,1 +1,299 @@
-{}
+{
+  "3proxy-mod-tcppm": {
+    "labels": [
+      "3proxy Apache-2.0 GPL-2.0-or-later LGPL-2.1-or-later"
+    ],
+    "license": "GPL-2.0-or-later",
+    "origin": "feeds/packages/feeds/packages/net/3proxy",
+    "source": "https://github.com/3proxy/3proxy/blob/0.9.5/copying",
+    "version": "0.9.5-r5"
+  },
+  "3proxy-mod-udppm": {
+    "labels": [
+      "3proxy Apache-2.0 GPL-2.0-or-later LGPL-2.1-or-later"
+    ],
+    "license": "GPL-2.0-or-later",
+    "origin": "feeds/packages/feeds/packages/net/3proxy",
+    "source": "https://github.com/3proxy/3proxy/blob/0.9.5/copying",
+    "version": "0.9.5-r5"
+  },
+  "autocore": {
+    "labels": [
+      ""
+    ],
+    "license": "GPL-2.0-only",
+    "review": "The x86 recipe identifies GPL-2.0-only; APK metadata omits the label.",
+    "source": "https://github.com/immortalwrt/immortalwrt/tree/0c4cd0f9920a420a2ac95b49c1b62130769c08ae/package/emortal/autocore",
+    "version": "42"
+  },
+  "etherwake": {
+    "labels": [
+      ""
+    ],
+    "license": "GPL-2.0-or-later",
+    "origin": "feeds/packages/feeds/packages/net/etherwake",
+    "source": "https://sources.debian.org/src/etherwake/1.09-5/ether-wake.c/",
+    "version": "1.09-r5"
+  },
+  "libc": {
+    "labels": [
+      "GPL-3.0-with-GCC-exception"
+    ],
+    "license": "MIT",
+    "origin": "feeds/base/libs/toolchain",
+    "source": "https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT?h=v1.2.5",
+    "version": "1.2.5-r5"
+  },
+  "libdaemon": {
+    "labels": [
+      ""
+    ],
+    "license": "LGPL-2.1-or-later",
+    "origin": "feeds/packages/feeds/packages/libs/libdaemon",
+    "source": "https://metadata.ftp-master.debian.org/changelogs/main/libd/libdaemon/libdaemon_0.14-7.1_copyright",
+    "version": "0.14-r5"
+  },
+  "libdeflate": {
+    "labels": [
+      "COPYING"
+    ],
+    "license": "MIT",
+    "origin": "feeds/packages/feeds/packages/libs/libdeflate",
+    "source": "https://github.com/ebiggers/libdeflate/blob/v1.25/COPYING",
+    "version": "1.25-r1"
+  },
+  "libpthread": {
+    "labels": [
+      "GPL-3.0-with-GCC-exception"
+    ],
+    "license": "MIT",
+    "origin": "feeds/base/libs/toolchain",
+    "source": "https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT?h=v1.2.5",
+    "version": "1.2.5-r5"
+  },
+  "librt": {
+    "labels": [
+      "GPL-3.0-with-GCC-exception"
+    ],
+    "license": "MIT",
+    "origin": "feeds/base/libs/toolchain",
+    "source": "https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT?h=v1.2.5",
+    "version": "1.2.5-r5"
+  },
+  "libsqlite3-0": {
+    "labels": [
+      "blessing"
+    ],
+    "license": "LicenseRef-Public-Domain",
+    "origin": "feeds/packages/feeds/packages/libs/sqlite3",
+    "source": "https://www.sqlite.org/copyright.html",
+    "version": "3.53.1-r1"
+  },
+  "libwrap": {
+    "labels": [
+      "TCP-wrappers"
+    ],
+    "license": "TCP-wrappers",
+    "origin": "feeds/packages/feeds/packages/libs/tcp_wrappers",
+    "source": "https://metadata.ftp-master.debian.org/changelogs/main/t/tcp-wrappers/tcp-wrappers_7.6.q-36_copyright",
+    "version": "7.6-r4"
+  },
+  "luci-app-3cat": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-3cat",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-3cat",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-app-argon-config": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-argon-config",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-argon-config",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-app-filebrowser-go": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-filebrowser-go",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-filebrowser-go",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-app-n2n": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-n2n",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-n2n",
+    "version": "3.0.0-r1"
+  },
+  "luci-app-netdata": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-netdata",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-netdata",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-app-nfs": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-nfs",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-nfs",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-app-qbittorrent": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-qbittorrent",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-qbittorrent",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-app-rtp2httpd": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-rtp2httpd",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-rtp2httpd",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-app-usb-printer": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-usb-printer",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-usb-printer",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-app-zerotier": {
+    "labels": [
+      ""
+    ],
+    "license": "GPL-3.0-only",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-zerotier",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-zerotier",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-i18n-3cat-zh-cn": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-3cat",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-3cat",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-i18n-argon-config-zh-cn": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-argon-config",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-argon-config",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-i18n-filebrowser-go-zh-cn": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-filebrowser-go",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-filebrowser-go",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-i18n-n2n-zh-cn": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-n2n",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-n2n",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-i18n-netdata-zh-cn": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-netdata",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-netdata",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-i18n-nfs-zh-cn": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-nfs",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-nfs",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-i18n-qbittorrent-zh-cn": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-qbittorrent",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-qbittorrent",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-i18n-rtp2httpd-zh-cn": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-rtp2httpd",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-rtp2httpd",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-i18n-usb-printer-zh-cn": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-usb-printer",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-usb-printer",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-i18n-zerotier-zh-cn": {
+    "labels": [
+      ""
+    ],
+    "license": "GPL-3.0-only",
+    "origin": "feeds/luci/feeds/luci/applications/luci-app-zerotier",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-zerotier",
+    "version": "26.298.29275~c84adb9"
+  },
+  "luci-theme-argon": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/feeds/luci/themes/luci-theme-argon",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/themes/luci-theme-argon",
+    "version": "2.4.7-r20260824"
+  },
+  "shellsync": {
+    "labels": [
+      ""
+    ],
+    "license": "GPL-2.0-only",
+    "review": "Included source is governed by the repository GPL-2.0-only COPYING declaration at 0c4cd0f9920a420a2ac95b49c1b62130769c08ae.",
+    "source": "https://github.com/immortalwrt/immortalwrt/tree/0c4cd0f9920a420a2ac95b49c1b62130769c08ae/package/network/services/shellsync",
+    "version": "0.2-r2"
+  }
+}

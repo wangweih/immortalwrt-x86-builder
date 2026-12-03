@@ -106,7 +106,9 @@ LICENSE = re.compile(
     r'|Apache-2\.0|MIT(?:-0)?|BSD(?:-[234]-Clause)?|MPL-2\.0|ISC|Zlib|Unlicense|CC0-1\.0'
     r'|CC-BY(?:-SA)?-[34]\.0|OpenSSL|SSLeay|BSL-1\.0|0BSD|WTFPL|Python-2\.0|PSF-2\.0'
     r'|Artistic-[12]\.0|EPL-[12]\.0|CDDL-1\.[01]|OFL-1\.[01]|bzip2-1\.0\.6|libpng-2\.0'
-    r'|X11|Curl|curl|Unicode-DFS-2016|Unicode-3\.0|BSD-Source-Code|LicenseRef-(?:Public-Domain|BSD))',
+    r'|X11|Curl|curl|Unicode-DFS-2016|Unicode-3\.0|BSD-Source-Code|LicenseRef-(?:Public-Domain|BSD)'
+    r'|GPLv[23]\+?|GPL-3\.0-with-GCC-exception|GCC-exception-3\.1|bzip2-1\.0\.8|AFL-2\.1'
+    r'|ICU|GD|BSD-3c|IJG|Public-Domain|GFDL-1\.2|Libpng|BSD-4-Clause-UC|ZPL-2\.1|TCP-wrappers)',
     re.IGNORECASE,
 )
 DENY_PACKAGE = re.compile(r'(?:^|[-_])(?:firmware|microcode|nonfree)(?:$|[-_])', re.I)
@@ -138,18 +140,16 @@ def audit_packages(source, policy, database):
         if DENY_PACKAGE.search(name):
             violations.append(f'{name} includes firmware or microcode')
         atoms = re.sub(r'\b(?:AND|OR|WITH)\b|[(),/;]', ' ', license_id).split()
-        if not atoms or not all(LICENSE.fullmatch(atom) for atom in atoms):
-            exception = approved.get(name, {})
-            if (item['version'] != exception.get('version')
-                    or license_id not in exception.get('labels', [])
-                    or not exception.get('source', '').startswith('https://')
-                    or not LICENSE.fullmatch(exception.get('license', ''))):
-                violations.append(f"{name} {item['version']} has unreviewed license metadata ({license_id!r})")
-            else:
-                item['reviewed-license'] = exception['license']
-                item['reviewed-source'] = exception['source']
-                if 'recipe' in exception:
-                    item['reviewed-recipe'] = exception['recipe']
+        exception = approved.get(name, {})
+        if (item['version'] == exception.get('version')
+                and license_id in exception.get('labels', [])
+                and item.get('origin') == exception.get('origin', item.get('origin'))
+                and exception.get('source', '').startswith('https://')
+                and LICENSE.fullmatch(exception.get('license', ''))):
+            item['reviewed-license'] = exception['license']
+            item['reviewed-source'] = exception['source']
+        elif not atoms or not all(LICENSE.fullmatch(atom) for atom in atoms):
+            violations.append(f"{name} {item['version']} has unreviewed license metadata ({license_id!r})")
         if name not in CUSTOM:
             package_id = installed.get((name, item['version']))
             if package_id is None:
