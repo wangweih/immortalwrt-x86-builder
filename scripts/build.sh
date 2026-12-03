@@ -64,6 +64,7 @@ install -m 0644 "$work/istore/istore-build-key.pem" "$builder/keys/istore-build-
 install -m 0644 "$work/openclash/openclash-build-key.pem" "$builder/keys/openclash-build-key.pem"
 python3 scripts/release.py repos "$builder/repositories" "$version"
 grep -qx 'CONFIG_SIGNATURE_CHECK=y' "$builder/.config"
+python3 scripts/release.py pkg-pins "$builder/Makefile"
 
 # The SDK key verifies only the in-build iStore APKs.  Do not include it
 # in the trusted runtime keyring or use unsigned package installation.

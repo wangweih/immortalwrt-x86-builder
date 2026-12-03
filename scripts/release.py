@@ -62,6 +62,20 @@ def verify_files(checksums, paths):
             raise ValueError(f"unexpected or mismatched upstream file {path.name}")
 
 
+# The 25.12 ImageBuilder's FormatPackages mutates pkg_ver inside foreach.
+# Reset it per iteration, otherwise versionless packages inherit a previous pin.
+def prepare_package_pins(path):
+    makefile = Path(path)
+    body = makefile.read_text()
+    line = '  $(if $(findstring =,$(pkg)),$(eval pkg_ver:==$(lastword $(subst =, ,$(pkg)))))'
+    fixed = '  $(eval pkg_ver:=$(if $(findstring =,$(pkg)),=$(lastword $(subst =, ,$(pkg)))))'
+    if body.count(fixed) == 1:
+        return
+    if body.count(line) != 1:
+        raise ValueError('unsupported ImageBuilder package version formatter')
+    makefile.write_text(body.replace(line, fixed, 1))
+
+
 def repositories(path, version):
     required = {'targets/x86/64/packages/packages.adb'}
     required.update(f'packages/x86_64/{feed}/packages.adb'
@@ -202,7 +216,7 @@ def audit_git():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=[
-        'latest', 'signature', 'checksums', 'repos', 'package-audit', 'image-audit', 'git-audit', 'id',
+        'latest', 'signature', 'checksums', 'repos', 'pkg-pins', 'package-audit', 'image-audit', 'git-audit', 'id',
     ])
     parser.add_argument('values', nargs='*')
     args = parser.parse_args()
@@ -212,6 +226,7 @@ def main():
         'signature': lambda: verify_signature(*values),
         'checksums': lambda: verify_files(values[0], values[1:]),
         'repos': lambda: repositories(*values),
+        'pkg-pins': lambda: prepare_package_pins(*values),
         'package-audit': lambda: print(json.dumps(audit_packages(*values), indent=2, sort_keys=True)),
         'image-audit': lambda: audit_image(*values),
         'git-audit': audit_git,
