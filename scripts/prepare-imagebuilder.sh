@@ -11,7 +11,6 @@ project_dir=$(cd "$(dirname "$0")/.." && pwd)
 builder=$(cd "$1" && pwd)
 build_id=$2
 modules=/usr/lib/grub/x86_64-efi
-image_dir="$builder/target/linux/x86/image"
 efi=$(find "$builder/staging_dir" -path '*/image/grub2/bootx64.efi' -type f)
 [[ -f "$efi" && -f "$modules/regexp.mod" ]]
 command -v grub-mkimage >/dev/null
@@ -36,11 +35,17 @@ install -m 0644 "$work/bootx64.efi" "$efi"
 
 # Place per-build identities after the upstream defaults in include/image.mk.
 # ptgen derives root partition UUID by changing the disk GUID's 00 suffix to 02.
-python3 - "$image_dir" "$builder/scripts/gen_image_generic.sh" "$build_id" <<'PY'
+python3 - "$builder" "$build_id" <<'PY'
 from pathlib import Path
 import sys
 
-image_dir, gen_image, build_id = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+builder, build_id = Path(sys.argv[1]), sys.argv[2]
+image_dir = builder / "target/linux/x86/image"
+gen_image = builder / "scripts/gen_image_generic.sh"
+stock_sysupgrade = list(builder.glob("build_dir/target-*/root-x86/sbin/sysupgrade"))
+if len(stock_sysupgrade) != 1:
+    raise SystemExit("Expected one sysupgrade script in the audited package root")
+sysupgrade = stock_sysupgrade[0].read_text()
 makefile = image_dir / "Makefile"
 config = image_dir / "grub-efi.cfg"
 text = makefile.read_text()
@@ -82,6 +87,23 @@ generator = replace_once(
     '    LC_ALL=C sgdisk --verify "$OUTPUT" | grep -q "^No problems found"\n'
     'fi\n',
 )
+# SAVE_PARTITIONS is a CLI-local option. Reject erasing layouts here, after
+# backup and restore commands have returned and before the image validator runs.
+validation_start = "type platform_check_image >/dev/null 2>/dev/null || {\n"
+sysupgrade = replace_once(
+    sysupgrade,
+    validation_start,
+    '[ "$SAVE_PARTITIONS" = 1 ] || {\n'
+    '\techo "Refusing upgrade: partition preservation is required." >&2\n'
+    '\texit 1\n'
+    '}\n\n'
+    + validation_start,
+)
+sysupgrade_overlay = builder / "public-files/sbin/sysupgrade"
+sysupgrade_overlay.parent.mkdir(parents=True, exist_ok=True)
+sysupgrade_overlay.write_text(sysupgrade)
+sysupgrade_overlay.chmod(0o755)
+
 makefile.write_text(text)
 config.write_text(menu)
 gen_image.write_text(generator)

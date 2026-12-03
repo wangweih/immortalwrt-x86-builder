@@ -32,11 +32,23 @@ public_x86_root_arg_valid() {
 		grep -Eq '^PARTUUID=([a-fA-F0-9]{8}-02|[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$'
 }
 
+public_x86_stream_covers() {
+	local image="$1" required_bytes="$2" block_size=262144 record_log records
+	# The image builder aligns partitions to 256 KiB. Complete blocks prove
+	# the minimum size without processing every byte in BusyBox wc.
+	[ "$((required_bytes % block_size))" -eq 0 ] || return 1
+	record_log="$(set -o pipefail; { get_image "$image" |
+		LC_ALL=C dd of=/dev/null bs="$block_size" iflag=fullblock; } 2>&1)" || return 1
+	records="$(printf '%s\n' "$record_log" |
+		awk '/^[0-9]+[+][0-9]+ records in$/ { sub(/[+].*/, "", $1); print $1 }')"
+	[ -n "$records" ] && [ "$records" -ge "$((required_bytes / block_size))" ]
+}
+
 public_x86_prepare() {
 	local image="$1" work="$2" boot_sector="$2/header"
 	local target_map="/tmp/partmap.${work##*/}-disk"
 	local image_map="/tmp/partmap.${work##*/}-image"
-	local disk_gpt=0 image_gpt=0 part table start sectors bytes boot_start boot_size root_start root_size
+	local disk_gpt=0 image_gpt=0 part table start sectors boot_start boot_size root_start root_size
 
 	export_bootdevice && export_partdevice public_x86_disk 0 &&
 		export_partdevice public_x86_boot 1 && export_partdevice public_x86_root 2 || return 1
@@ -100,9 +112,7 @@ public_x86_prepare() {
 			return 1
 		fi
 	done
-	# Verify the full stream and confirm the advertised partitions fit inside it.
-	bytes="$(set -o pipefail; get_image "$image" | wc -c)" || return 1
-	[ "$bytes" -ge "$(((root_start + root_size) * 512))" ] || return 1
+	public_x86_stream_covers "$image" "$(((root_start + root_size) * 512))" || return 1
 	get_image "$image" | dd bs=512 iflag=fullblock skip="$root_start" count=3 of="$work/root" 2>/dev/null || return 1
 	[ "$(hexdump -v -n 2 -s 1080 -e '2/1 "%02x"' "$work/root")" = 53ef ]
 }
@@ -110,10 +120,6 @@ public_x86_prepare() {
 platform_check_image() (
 	local work
 	[ "$#" -eq 1 ] || return 1
-	[ "${SAVE_PARTITIONS:-1}" = 1 ] || {
-		v 'Refusing upgrade: partition preservation is required.'
-		return 1
-	}
 	work="$(busybox mktemp -d /tmp/public-x86.XXXXXX)" || return 1
 	trap 'rm -rf "$work"' EXIT
 	public_x86_prepare "$1" "$work" || {

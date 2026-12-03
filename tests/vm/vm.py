@@ -124,9 +124,22 @@ def partition_field(raw, number, field):
     raise RuntimeError(f"Could not read GPT {field} from partition {number}")
 
 
+def ptgen_guids(table, new_identity):
+    numbers = [int(entry) for entry in re.findall(r"^[ \t]*(\d+)[ \t]+\d+[ \t]+\d+[ \t]", table, re.M)]
+    if not {1, 2}.issubset(numbers) or any(not 0 < number <= 255 for number in numbers):
+        raise RuntimeError("Unexpected GPT partition numbering in the EFI fixture")
+
+    # ImmortalWrt's export_bootdevice reconstructs a GPT disk GUID ending in 00
+    # from the root PARTUUID ending in 02. ptgen uses the slot as the final byte.
+    disk = new_identity.int & ~0xFF
+    return {number: str(uuid.UUID(int=disk | number)) for number in (0, *numbers)}
+
+
 def distinguish_efi_copy(raw, work):
     old_root = partition_field(raw, 2, "Partition unique GUID")
-    new_root = str(uuid.uuid4())
+    table = run(["sgdisk", "--print", str(raw)], capture_output=True, text=True).stdout
+    guids = ptgen_guids(table, uuid.uuid4())
+    new_root = guids[2]
     first = int(partition_field(raw, 1, "First sector"))
     volume = f"{raw}@@{first * 512}"
     menu = run(
@@ -143,12 +156,13 @@ def distinguish_efi_copy(raw, work):
     menu_path = work / "fixture-grub.cfg"
     menu_path.write_bytes(changed_menu)
     run(["mcopy", "-o", "-i", volume, str(menu_path), "::/boot/grub/grub.cfg"])
-    run([
-        "sgdisk", f"--disk-guid={uuid.uuid4()}", f"--partition-guid=1:{uuid.uuid4()}",
-        f"--partition-guid=2:{new_root}", str(raw),
-    ])
-    if partition_field(raw, 2, "Partition unique GUID") != new_root:
-        raise RuntimeError("Disposable EFI fixture did not acquire an independent root identity")
+    command = ["sgdisk", f"--disk-guid={guids[0]}"]
+    partitions = {number: guid for number, guid in guids.items() if number}
+    command.extend(f"--partition-guid={number}:{guid}" for number, guid in partitions.items())
+    run([*command, str(raw)])
+    for number, guid in partitions.items():
+        if partition_field(raw, number, "Partition unique GUID") != guid:
+            raise RuntimeError(f"Disposable EFI fixture did not acquire identity for GPT slot {number}")
 
 
 class Guest:

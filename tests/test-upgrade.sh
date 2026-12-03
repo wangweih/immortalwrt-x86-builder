@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -34,7 +34,6 @@ must_refuse 'duplicate target partition number'
 : >"$disk"
 must_refuse 'missing target partition map'
 
-printf 'Protected layout tests passed.\n'
 public_x86_root_arg_valid 'PARTUUID=0dc6b7aa-f1d3-4187-8e12-1af73ef16483'
 public_x86_root_arg_valid 'PARTUUID=3d2ab491-02'
 if public_x86_root_arg_valid 'PARTUUID=3d2ab491-03'; then
@@ -43,3 +42,41 @@ if public_x86_root_arg_valid 'PARTUUID=3d2ab491-03'; then
 fi
 
 printf '%s\n' 'Protected layout tests passed.'
+
+# Exercise the full staged read, including bytes beyond the last full block.
+get_image() {
+    gzip -dc "$1"
+}
+
+dd if=/dev/zero bs=262144 count=2 of="$sandbox/payload" 2>/dev/null
+gzip -c "$sandbox/payload" >"$sandbox/exact.gz"
+public_x86_stream_covers "$sandbox/exact.gz" 524288
+
+printf x >>"$sandbox/payload"
+gzip -c "$sandbox/payload" >"$sandbox/extra.gz"
+public_x86_stream_covers "$sandbox/extra.gz" 524288
+
+must_reject_stream() {
+    if public_x86_stream_covers "$1" 524288; then
+        printf 'Incomplete or corrupt stream unexpectedly accepted: %s\n' "$1" >&2
+        exit 1
+    fi
+}
+
+dd if="$sandbox/payload" bs=262144 count=1 of="$sandbox/short" 2>/dev/null
+printf x >>"$sandbox/short"
+gzip -c "$sandbox/short" >"$sandbox/short.gz"
+must_reject_stream "$sandbox/short.gz"
+
+compressed_size="$(wc -c <"$sandbox/exact.gz")"
+dd if="$sandbox/exact.gz" bs=1 count="$((compressed_size - 1))" of="$sandbox/truncated.gz" 2>/dev/null
+must_reject_stream "$sandbox/truncated.gz"
+
+{
+    dd if="$sandbox/exact.gz" bs=1 count="$((compressed_size - 8))" 2>/dev/null
+    dd if=/dev/zero bs=4 count=1 2>/dev/null
+    dd if="$sandbox/exact.gz" bs=1 skip="$((compressed_size - 4))" 2>/dev/null
+} >"$sandbox/bad-crc.gz"
+must_reject_stream "$sandbox/bad-crc.gz"
+
+printf 'Upgrade stream integrity tests passed.\n'

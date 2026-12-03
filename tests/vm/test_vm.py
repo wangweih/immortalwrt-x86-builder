@@ -4,8 +4,9 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from uuid import UUID
 
-from vm import console_state, inflate_sparse, luci_reply
+from vm import console_state, inflate_sparse, luci_reply, ptgen_guids
 
 
 class InflateSparse(unittest.TestCase):
@@ -44,3 +45,20 @@ class SerialConsole(unittest.TestCase):
             b"\x1b[32mroot@ImmortalWrt:~# \x1b[0m"
         )
         self.assertEqual(console_state(transcript), "shell")
+
+
+class PtgenIdentities(unittest.TestCase):
+    def test_disk_and_present_partitions_share_the_ptgen_prefix(self):
+        table = """
+Number  Start (sector)    End (sector)  Size       Code  Name
+   1             512           33279   16.0 MiB    EF00  EFI System
+   2           33792         8422399   4.0 GiB     8300  Linux filesystem
+ 128              34             511   239.0 KiB   EF02  BIOS boot partition
+"""
+        guids = ptgen_guids(table, UUID("fb094072-3321-4569-b965-0e3d61b086d7"))
+        self.assertEqual(guids, {
+            0: "fb094072-3321-4569-b965-0e3d61b08600",
+            1: "fb094072-3321-4569-b965-0e3d61b08601",
+            2: "fb094072-3321-4569-b965-0e3d61b08602",
+            128: "fb094072-3321-4569-b965-0e3d61b08680",
+        })
