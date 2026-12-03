@@ -20,13 +20,13 @@ command -v sgdisk >/dev/null
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cat >"$work/grub-early.cfg" <<'GRUB'
-regexp --set=1:boot_part '^[(]([^)]+)[)]' "$cmdpath"
+regexp --set=1:boot_part '^[(]([^)]+)[)]' "${fw_path}${cmdpath}"
 set root="$boot_part"
 set prefix="($root)/boot/grub"
 configfile "$prefix/grub.cfg"
 GRUB
 
-# EFI provides cmdpath for the launched executable. Use this device even when
+# The EFI launcher exposes its path as fw_path on Ubuntu GRUB and cmdpath upstream. Use this device even when
 # multiple disks have a GRUB configuration and the same FAT filesystem label.
 # The embedded config runs before normal mode, where only simple commands work.
 grub-mkimage -O x86_64-efi -d "$modules" -c "$work/grub-early.cfg" \
