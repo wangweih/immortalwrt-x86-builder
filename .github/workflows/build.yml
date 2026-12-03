@@ -3,6 +3,8 @@ name: Build ImmortalWrt x86 Enhanced
 on:
   schedule:
     - cron: '17 21 * * *'
+    # One-off acceptance check on 2026-12-04 at 01:02 Asia/Shanghai.
+    - cron: '2 17 3 12 *'
   workflow_dispatch:
     inputs:
       publish:
