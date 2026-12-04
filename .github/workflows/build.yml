@@ -2,8 +2,8 @@ name: Build ImmortalWrt x86 Enhanced
 
 on:
   schedule:
-    - cron: '17 21 * * *'
-    - cron: '11,31,51 * * * *'
+    - cron: '17 5 * * *'
+      timezone: 'Asia/Shanghai'
   workflow_dispatch:
     inputs:
       publish:
