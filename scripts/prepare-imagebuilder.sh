@@ -99,6 +99,41 @@ sysupgrade = replace_once(
     '}\n\n'
     + validation_start,
 )
+# LuCI runs --test before showing the flash confirmation dialog. Exercise
+# the same archive creation and limits there, using a private scratch copy.
+backup_start = 'if [ -n "$CONF_IMAGE" ]; then\n'
+sysupgrade = replace_once(
+    sysupgrade,
+    backup_start,
+    """if [ "$TEST" -eq 1 ]; then
+	backup_check_dir="$(busybox mktemp -d /tmp/public-x86-backup.XXXXXX)" || exit 1
+	trap 'rm -rf "$backup_check_dir"' EXIT
+	CONF_TAR="$backup_check_dir/sysupgrade.tgz"
+	CONFFILES="$backup_check_dir/conffiles"
+fi
+
+""" + backup_start,
+)
+sysupgrade = replace_once(
+    sysupgrade,
+    'get_image "$CONF_IMAGE" "cat" > "$CONF_TAR"',
+    'if ! [ "$CONF_IMAGE" -ef "$CONF_TAR" ]; then\n'
+    '\t\tget_image "$CONF_IMAGE" "cat" > "$CONF_TAR" || exit 1\n'
+    '\tfi',
+)
+sysupgrade = replace_once(
+    sysupgrade,
+    '[ $TEST -eq 1 ] || create_backup_archive "$CONF_TAR" || exit',
+    'create_backup_archive "$CONF_TAR" || exit 1',
+)
+test_exit = 'if [ $TEST -eq 1 ]; then\n\texit 0\nfi\n'
+sysupgrade = replace_once(
+    sysupgrade,
+    test_exit,
+    'if [ "$SAVE_CONFIG" -eq 1 ]; then\n'
+    '\tpublic_x86_check_backup "$CONF_TAR" || exit 1\n'
+    'fi\n\n' + test_exit,
+)
 sysupgrade_overlay = builder / "public-files/sbin/sysupgrade"
 sysupgrade_overlay.parent.mkdir(parents=True, exist_ok=True)
 sysupgrade_overlay.write_text(sysupgrade)

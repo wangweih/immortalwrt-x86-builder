@@ -74,7 +74,7 @@ luci-app-natmap
 luci-app-netdata
 luci-app-nfs
 luci-app-nlbwmon
-luci-app-openclash=0.48.002-r1001
+luci-app-openclash=0.48.002-r1002
 luci-app-openlist
 luci-app-openvpn
 luci-app-pbr
@@ -85,6 +85,7 @@ luci-app-samba4
 luci-app-smartdns
 luci-app-sqm
 luci-app-statistics
+luci-app-tailscale-community
 luci-app-transmission
 luci-app-ttyd
 luci-app-udpxy
@@ -133,6 +134,7 @@ luci-i18n-samba4-zh-cn
 luci-i18n-smartdns-zh-cn
 luci-i18n-sqm-zh-cn
 luci-i18n-statistics-zh-cn
+luci-i18n-tailscale-community-zh-cn
 luci-i18n-transmission-zh-cn
 luci-i18n-ttyd-zh-cn
 luci-i18n-udpxy-zh-cn
@@ -155,6 +157,7 @@ ppp-mod-pppoe
 sgdisk
 smartmontools
 tailscale
+ucode-mod-socket
 urngd
 wireguard-tools
 zerotier

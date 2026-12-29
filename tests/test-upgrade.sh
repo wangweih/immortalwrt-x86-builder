@@ -105,6 +105,22 @@ printf 'Upgrade stream integrity tests passed.\n'
     fi
     test ! -e "$sandbox/writes"
 
+    tar -czf "$sandbox/backup.tar.gz" -C "$sandbox" payload
+    printf 'not a tar archive' | gzip >"$sandbox/non-tar.gz"
+    dd if=/dev/urandom of="$sandbox/large-file" bs=1048576 count=16 2>/dev/null
+    tar -czf "$sandbox/large-backup" -C "$sandbox" large-file
+    test "$(wc -c <"$sandbox/large-backup")" -gt 16777216
+    : >"$sandbox/empty-backup"
+    tar -czf "$sandbox/no-members.gz" -T /dev/null
+    for backup in missing-backup empty-backup large-backup bad-crc.gz non-tar.gz no-members.gz; do
+        UPGRADE_BACKUP="$sandbox/$backup"
+        if platform_do_upgrade "$sandbox/exact.gz" 2>/dev/null; then
+            printf 'Upgrade accepted invalid configuration backup: %s\n' "$backup" >&2
+            exit 1
+        fi
+        test ! -e "$sandbox/writes"
+    done
+    UPGRADE_BACKUP="$sandbox/backup.tar.gz"
     platform_do_upgrade "$sandbox/exact.gz"
     printf 'mock-boot\nmock-root\n' >"$sandbox/expected-writes"
     cmp -s "$sandbox/expected-writes" "$sandbox/writes"

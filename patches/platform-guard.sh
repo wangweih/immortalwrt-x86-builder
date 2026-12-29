@@ -32,6 +32,25 @@ public_x86_root_arg_valid() {
 		grep -Eq '^PARTUUID=([a-fA-F0-9]{8}-02|[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$'
 }
 
+public_x86_check_backup() {
+	local archive="$1" bytes
+	[ -f "$archive" ] && [ -s "$archive" ] || {
+		v 'Refusing upgrade: the configuration backup is missing or empty.'
+		return 1
+	}
+	bytes="$(wc -c < "$archive")" || return 1
+	[ "$bytes" -le 16777216 ] || {
+		v 'Refusing upgrade: the configuration backup exceeds 16 MiB.'
+		return 1
+	}
+	# GNU tar may report success for a stream shorter than one tar block.
+	gzip -t "$archive" && (set -o pipefail; tar -tzf "$archive" |
+		awk 'NF { found = 1 } END { exit !found }') || {
+		v 'Refusing upgrade: the configuration backup is not a valid tar.gz archive.'
+		return 1
+	}
+}
+
 public_x86_stream_covers() {
 	local image="$1" required_bytes="$2" block_size=262144 record_log records
 	# The image builder aligns partitions to 256 KiB. Complete blocks prove
@@ -154,7 +173,7 @@ public_x86_update_boot() (
 )
 
 platform_do_upgrade() (
-	local work part start sectors backup_bytes public_x86_disk public_x86_boot public_x86_root
+	local work part start sectors public_x86_disk public_x86_boot public_x86_root
 	local public_x86_root_arg public_x86_gpt public_x86_required_bytes
 
 	[ "${UPGRADE_OPT_SAVE_PARTITIONS:-0}" = 1 ] || {
@@ -168,11 +187,7 @@ platform_do_upgrade() (
 		return 1
 	}
 	if [ -n "$UPGRADE_BACKUP" ]; then
-		backup_bytes="$(wc -c < "$UPGRADE_BACKUP")" || return 1
-		[ "$backup_bytes" -le 16777216 ] || {
-			v 'Refusing upgrade: the configuration backup exceeds 16 MiB.'
-			return 1
-		}
+		public_x86_check_backup "$UPGRADE_BACKUP" || return 1
 	fi
 
 	# procd also invokes platform_check_image synchronously over ubus. Check

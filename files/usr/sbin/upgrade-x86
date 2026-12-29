@@ -1,0 +1,154 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Check the latest public image or a local release before a guarded upgrade.
+set -eu
+umask 077
+export LC_ALL=C
+
+fail() {
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+apply=0
+if [ "${1:-}" = --apply ]; then
+    apply=1
+    shift
+fi
+[ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "${1#/}" != "$1" ]; } ||
+    fail 'Usage: upgrade-x86 [--apply] [/absolute/path/to/firmware.img.gz]'
+[ "$(id -u)" = 0 ] || fail 'Run as root.'
+[ "$(uname -m)" = x86_64 ] &&
+    grep -Fxq "DISTRIB_ID='ImmortalWrt'" /etc/openwrt_release &&
+    grep -Fxq "DISTRIB_TARGET='x86/64'" /etc/openwrt_release &&
+    grep -Eq "^DISTRIB_RELEASE='25\.12\.[0-9]+'$" /etc/openwrt_release ||
+    fail 'Requires ImmortalWrt 25.12.x x86/64.'
+
+format=combined
+[ ! -d /sys/firmware/efi ] || format=combined-efi
+if [ -f /etc/public-enhanced-release ] && [ -f /etc/public-enhanced-initialized ]; then
+    guard=public_x86_layout_matches
+elif [ -f /etc/n100-profile-initialized ] && [ "$format" = combined-efi ]; then
+    guard=platform_n100_layout_matches
+else
+    fail 'Unsupported installation. Use a separate installation disk.'
+fi
+grep -Fq "$guard()" /lib/upgrade/platform.sh || fail 'Missing partition-preserving upgrade guard.'
+
+# Match the device selected by sysupgrade to the kernel's actual root mount.
+check_layout() (
+    set +eu
+    . /lib/functions.sh
+    . /lib/functions/system.sh
+    . /lib/upgrade/common.sh
+    export_bootdevice && export_partdevice disk 0 && export_partdevice root_part 2 || exit 1
+    [ "$(cat "/sys/class/block/$disk/queue/logical_block_size")" = 512 ] &&
+        [ "$(cat "/sys/class/block/$root_part/size")" = 8388608 ] || exit 1
+    device="$(cat "/sys/class/block/$root_part/dev")" || exit 1
+    awk -v dev="$device" '$3 == dev && $5 == "/" && / - ext4 / { ok = 1 } END { exit !ok }' \
+        /proc/self/mountinfo || exit 1
+    for source in "/dev/$disk" "$@"; do
+        detected=combined
+        part_magic_efi "$source" && detected=combined-efi
+        [ "$detected" = "$format" ] || exit 1
+    done
+)
+check_layout || fail 'Expected matching boot mode and a 4 GiB ext4 root on partition 2.'
+
+work="$(busybox mktemp -d /tmp/upgrade-x86.XXXXXX)"
+services=/etc/public-enhanced-services
+keep=/lib/upgrade/keep.d/public-enhanced-services
+created_services=0
+created_keep=0
+reserve() {
+    [ ! -e "$1" ] && [ ! -L "$1" ] && (set -C; : >"$1") ||
+        fail 'An upgrade marker already exists or could not be created.'
+}
+remove_markers() {
+    if [ "$created_keep" = 1 ]; then rm -f "$keep"; created_keep=0; fi
+    if [ "$created_services" = 1 ]; then rm -f "$services"; created_services=0; fi
+}
+trap 'remove_markers; rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+
+download() {
+    curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error \
+        --location --retry 3 --connect-timeout 20 --max-time 1800 -o "$2" "$1"
+}
+
+base=https://github.com/wangweih/immortalwrt-x86-builder/releases
+suffix="-x86-64-generic-ext4-$format.img.gz"
+if [ "$#" -eq 0 ]; then
+    download "$base/latest/download/build-version" "$work/version"
+    version="$(cat "$work/version")"
+else
+    name=${1##*/}
+    version=${name#immortalwrt-}
+    version=${version%"$suffix"}
+fi
+case "$version" in *[!0-9a-f.-]*) fail 'Invalid release version.' ;; esac
+printf '%s\n' "$version" | grep -Eq '^25\.12\.[0-9]+-[a-f0-9]{12}$' || fail 'Invalid release version.'
+name="immortalwrt-$version$suffix"
+image="$work/$name"
+if [ "$#" -eq 0 ]; then
+    pinned="$base/download/enhanced-$version"
+    download "$pinned/SHA256SUMS" "$work/SHA256SUMS"
+    download "$pinned/$name" "$image"
+else
+    [ "${1##*/}" = "$name" ] && [ -f "$1" ] && [ -f "${1%/*}/SHA256SUMS" ] ||
+        fail 'Expected a matching release image and adjacent SHA256SUMS.'
+    cp "${1%/*}/SHA256SUMS" "$work/SHA256SUMS"
+    cp "$1" "$image"
+fi
+
+# Never pass untrusted paths from a checksum file to sha256sum.
+expected="$(awk -v name="$name" '
+    $2 == name || $2 == "*" name { count++; hash=$1; fields=NF }
+    END {
+        if (count != 1 || fields != 2 || length(hash) != 64 || hash !~ /^[a-f0-9]+$/) exit 1
+        print hash
+    }
+' "$work/SHA256SUMS")" || fail 'Missing or ambiguous release checksum.'
+actual="$(sha256sum "$image")"
+[ "${actual%% *}" = "$expected" ] || fail 'Firmware SHA-256 mismatch.'
+gzip -t "$image" || fail 'Corrupt firmware archive.'
+check_layout "$image" || fail 'Boot mode or system disk mismatch.'
+/sbin/sysupgrade -T "$image" || fail 'Firmware preflight failed.'
+
+# Reserve these files exclusively. The backup carries only service names,
+# and first boot restores only services supported by the new image.
+reserve "$services"
+created_services=1
+for link in /etc/rc.d/S[0-9][0-9]*; do
+    [ -L "$link" ] || continue
+    service=${link##*/}
+    service=${service#S??}
+    case "$service" in ''|[.-]*|*[!a-zA-Z0-9_.-]*) continue ;; esac
+    [ "$link" -ef "/etc/init.d/$service" ] || continue
+    printf '%s\n' "$service" >>"$services"
+done
+reserve "$keep"
+created_keep=1
+printf '%s\n' "$services" >"$keep"
+if [ -d /etc/tailscale ]; then printf '%s\n' /etc/tailscale/ >>"$keep"; fi
+backup="$work/config.tar.gz"
+/sbin/sysupgrade -b "$backup" || fail 'Configuration backup failed.'
+remove_markers
+[ -s "$backup" ] && [ "$(wc -c <"$backup")" -le 16777216 ] ||
+    fail 'Configuration backup is empty or exceeds 16 MiB.'
+gzip -t "$backup" && tar -tzf "$backup" >"$work/contents" ||
+    fail 'Corrupt configuration backup.'
+[ "$(grep -Fxc 'etc/public-enhanced-services' "$work/contents")" = 1 ] ||
+    fail 'Service choices missing from configuration backup.'
+if [ -s /etc/tailscale/tailscaled.state ]; then
+    grep -Fxq 'etc/tailscale/tailscaled.state' "$work/contents" ||
+        fail 'Tailscale state missing from configuration backup.'
+fi
+
+printf 'Verified %s (%s), system layout and configuration backup.\n' "$version" "$format"
+if [ "$apply" = 0 ]; then
+    echo 'Check only. Back up settings and data separately before running with --apply.'
+    exit 0
+fi
+# The RAM-resident upgrade stage needs the image after SSH disconnects.
+exec /sbin/sysupgrade -f "$backup" "$image"

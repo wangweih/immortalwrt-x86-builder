@@ -1,0 +1,134 @@
+#!/bin/sh
+# A WAN redial can leave ZeroTier sockets bound to an obsolete interface
+# index, even when the provider assigns exactly the same address again.
+umask 077
+device=${1:-}
+case "$device" in ''|.*|-*|*[!a-zA-Z0-9_.:-]*) exit 2 ;; esac
+[ "${#device}" -le 15 ] && [ "$#" -le 2 ] || exit 2
+case "${2:-}" in --check) check=1 ;; '') check=0 ;; *) exit 2 ;; esac
+
+configured_uplink() { uci -q get mesh_tuning.main.uplink || echo wan; }
+uplink=$(configured_uplink)
+case "$uplink" in ''|*[!a-zA-Z0-9_-]*) exit 2 ;; esac
+state=/var/run/mesh-zt-guard
+healthy=$state/healthy-$uplink
+enabled() {
+    [ "$(uci -q get mesh_tuning.main.zerotier_rebind)" = 1 ] &&
+        [ "$(configured_uplink)" = "$uplink" ] &&
+        [ "$(uci -q get zerotier.global.enabled)" = 1 ]
+}
+now() { cut -d. -f1 /proc/uptime; }
+log() { logger -t mesh-zt-guard "$*"; }
+
+# Require one supervised, respawning instance and verify its process identity.
+session() {
+    local addr index service pid start port
+    enabled || return 1
+    addr=$(ubus call "network.interface.$uplink" status | jq -er --arg dev "$device" '
+        select(.up == true and .uptime >= 35 and .l3_device == $dev and
+               (."ipv4-address" | length) == 1) | ."ipv4-address"[0].address') || return 1
+    case "$addr" in ''|*[!0-9.]*) return 1 ;; esac
+    index=$(cat "/sys/class/net/$device/ifindex") || return 1
+    [ -n "$(ip -4 route show default dev "$device")" ] || return 1
+    service=$(ubus call service list '{"name":"zerotier"}' | jq -er '
+        .zerotier.instances | to_entries | select(length == 1) | .[0] |
+        select(.value.running == true and .value.command[0] == "/usr/bin/zerotier-one" and
+               .value.respawn.retry >= 5 and .value.respawn.threshold > 0 and .value.respawn.threshold <= 3600 and
+               .value.respawn.timeout > 0 and .value.respawn.timeout <= 15) |
+        [.key,.value.pid] | @tsv') || return 1
+    set -- $service
+    [ "$#" = 2 ] && [ "$2" = "$(pidof zerotier-one)" ] || return 1
+    case "$1" in ''|*[!a-zA-Z0-9_-]*) return 1 ;; esac
+    pid=$2
+    [ "$(readlink "/proc/$pid/exe")" = /usr/bin/zerotier-one ] || return 1
+    start=$(awk 'NF >= 22 {print $22}' "/proc/$pid/stat") || return 1
+    case "$start" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$(($(now) - start / 100))" -ge 30 ] || return 1
+    port=$(zerotier-cli -j info 2>/dev/null | jq -er '
+        .config.settings | select(.forceTcpRelay == false) | .primaryPort |
+        select(type == "number" and . > 0 and . <= 65535)') || return 1
+    zerotier-cli -j listnetworks 2>/dev/null | jq -e 'type == "array" and length > 0' >/dev/null || return 1
+    printf '%s %s %s %s %s %s\n' "$index" "$addr" "$pid" "$start" "$port" "$1"
+}
+
+# The primary port can have sockets on several interfaces. A changed WAN
+# address needs a previous healthy observation of this exact daemon as proof.
+binding() {
+    local rows index previous address identity live
+    rows=$(ucode /usr/libexec/mesh-zt-bindings.uc "$3" "$5") || return 1
+    index=$(printf '%s\n' "$rows" | awk -v addr="$2" '
+        $2==addr {n++; idx=$1}
+        END {if(n>1 || (n==1 && !idx)) exit 1; if(n==1) print idx}') || return 1
+    if [ "$index" = "$1" ]; then
+        echo current
+        return
+    fi
+    if [ -z "$index" ]; then
+        [ -r "$healthy" ] && read -r previous address identity <"$healthy" || return 1
+        [ "$identity" = "$3 $4 $5 $6" ] && [ "$previous" != "$1" ] || return 1
+        printf '%s\n' "$rows" | grep -Fxq "$previous $address" || return 1
+        index=$previous
+    fi
+    case "$index" in ''|0|*[!0-9]*) return 1 ;; esac
+    live=$(cat /sys/class/net/*/ifindex) || return 1
+    if printf '%s\n' "$live" | grep -Fxq "$index"; then return 1; fi
+    printf 'stale-%s\n' "$index"
+}
+
+# Stay below procd's crash-loop limit even across successive WAN reconnects.
+can_signal() {
+    [ -f "$state/attempts" ] || return 0
+    awk -v now="$(now)" -v index_now="$1" -v pid="$3" -v start="$4" '
+        NF!=4 || $1 !~ /^[0-9]+$/ || $1>now {bad=1}
+        now-$1<3700 {
+            n++
+            if (now-$1<100 || ($3==pid && $4==start) || ($2==index_now && now-$1<900)) bad=1
+        }
+        END {exit (bad || n>=3)}' "$state/attempts"
+}
+
+enabled || exit 0
+original=$(cat "/sys/class/net/$device/ifindex") || exit 0
+if [ "$check" = 0 ]; then
+    sleep 40
+    mkdir -p "$state" || exit 1
+    exec 9>"$state/lock"
+    flock -xn 9 || exit 0
+fi
+initial=$(session) || exit 0
+set -- $initial
+[ "$1" = "$original" ] || exit 0
+result=$(binding "$@") || result=unknown
+if [ "$check" = 1 ]; then
+    printf 'binding=%s\n' "$result"
+    exit 0
+fi
+case "$result" in
+    current) echo "$initial" >"$healthy"; exit 0 ;;
+    stale-*) ;;
+    *) exit 0 ;;
+esac
+
+can_signal "$@" || exit 0
+sleep 12
+[ "$(session)" = "$initial" ] && [ "$(binding "$@")" = "$result" ] || exit 0
+[ "$(session)" = "$initial" ] && can_signal "$@" || exit 0
+{
+    [ ! -s "$state/attempts" ] || tail -n 3 "$state/attempts"
+    printf '%s %s %s %s\n' "$(now)" "$1" "$3" "$4"
+} >"$state/next" && mv "$state/next" "$state/attempts" || exit 1
+log "Confirmed obsolete WAN binding. Asking procd to respawn ZeroTier."
+ubus call service signal "{\"name\":\"zerotier\",\"instance\":\"$6\",\"signal\":15}" >/dev/null || exit 1
+
+old_pid=$3
+for delay in 10 15 20 25; do
+    sleep "$delay"
+    updated=$(session) || continue
+    set -- $updated
+    [ "$1" = "$original" ] || exit 0
+    [ "$3" != "$old_pid" ] && [ "$(binding "$@")" = current ] || continue
+    echo "$updated" >"$healthy"
+    log "ZeroTier UDP binding recovered."
+    exit 0
+done
+log "ZeroTier UDP recovery unconfirmed. Cooldown active."

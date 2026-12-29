@@ -154,6 +154,7 @@ for setting in TARGET_ROOTFS_SQUASHFS TARGET_ROOTFS_TARGZ ISO_IMAGES QCOW2_IMAGE
 done
 install -d "$builder/public-files"
 cp -a files/. "$builder/public-files/"
+install -D -m 0644 config/disabled-services.txt "$builder/public-files/usr/share/public-enhanced/optional-services"
 install -d "$builder/public-files/etc/openclash/core" "$builder/public-files/usr/lib/openclash"
 mihomo_url=$(jq -er .binary config/mihomo.json)
 mihomo_sha=$(jq -er .sha256 config/mihomo.json)
@@ -175,6 +176,9 @@ if ! make -C "$builder" -j2 prepare_rootfs USER_PROFILE=DEVICE_generic \
     exit 1
 fi
 rootfs=("$builder"/build_dir/target-*/root-x86)
+ln -sf ../init.d/mesh-tuning "${rootfs[0]}/etc/rc.d/S99mesh-tuning"
+python3 packages/tailscale/patch_luci.py "${rootfs[0]}"
+TAILSCALE_TEST_ROOT="${rootfs[0]}" python3 -B packages/tailscale/test_patch.py
 python3 scripts/release.py image-audit "${rootfs[0]}"
 echo "Prepared root filesystem passed file audit. Writing disk images."
 sed -i 's|/bin/gzip -f -9n -c \$@ \$(1)|/bin/gzip -f -6n -c \$@ \$(1)|' "$builder/include/image-commands.mk"
@@ -196,6 +200,7 @@ done
 cp "$work/feeds.buildinfo" "$work/config.buildinfo" "$out/"
 cp "$work/sha256sums" "$out/upstream-sha256sums"
 cp "$work/sha256sums.sig" "$out/upstream-sha256sums.sig"
+install -m 0755 files/usr/sbin/upgrade-x86 "$out/upgrade-x86.sh"
 (
     cd "$out"
     find . -maxdepth 1 -type f -printf '%P\0' | sort -z | xargs -0 sha256sum

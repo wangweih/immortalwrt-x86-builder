@@ -3,7 +3,7 @@ from pathlib import Path
 import shutil
 import sys
 
-VERSION = "0.48.002-r1001"
+VERSION = "0.48.002-r1002"
 OMIT = {
     "usr/share/openclash/ui",
     "etc/openclash/Country.mmdb",
@@ -30,6 +30,14 @@ def prepare(source, target):
         file.write_text(file.read_text().replace("@OPENCLASH_VERSION@", VERSION))
 
     init = target / "etc/init.d/openclash"
+    # Reapply the optional marked-UDP exception when OpenClash recreates
+    # its chains. Keep the administrator's custom firewall file independent.
+    script = init.read_text()
+    hook = 'if [ -f "/etc/openclash/custom/openclash_custom_firewall_rules.sh" ]; then'
+    if script.count(hook) != 1:
+        raise ValueError("unrecognized OpenClash firewall hook")
+    script = script.replace(hook, '[ ! -x /usr/sbin/mesh-tune ] || /usr/sbin/mesh-tune openclash\n' + hook)
+    init.write_text(script)
     init.chmod(0o755)
     for file in (target / "usr/share/openclash").rglob("*"):
         if file.is_file() or file.is_dir():

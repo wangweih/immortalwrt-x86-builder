@@ -1,6 +1,14 @@
 #!/bin/sh
 [ -e /etc/public-enhanced-initialized ] && exit 0
 
+# The old system writes this defaults script into a saved-config upgrade.
+# boot removes applied defaults only after the entire batch has run.
+if [ -f /etc/uci-defaults/10_disable_services ] || [ -f /etc/n100-profile-initialized ] ||
+   [ -f /etc/public-enhanced-services ]; then
+    touch /etc/public-enhanced-initialized
+    exit $?
+fi
+
 uci -q get luci.main >/dev/null || exit 1
 uci set luci.main.lang='zh_cn'
 uci set luci.main.mediaurlbase='/luci-static/bootstrap'
@@ -29,4 +37,4 @@ if ! uci -q get network.wan >/dev/null &&
 fi
 
 # The marker is kept during an upgrade so first-boot preferences run once.
-touch /etc/public-enhanced-initialized
+touch /tmp/public-enhanced-fresh-install /etc/public-enhanced-initialized

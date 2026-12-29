@@ -1,0 +1,7 @@
+config tuning 'main'
+	option uplink 'wan'
+	option discovery '0'
+	option udp_gro '0'
+	option openclash '0'
+	option isolate '0'
+	option zerotier_rebind '0'

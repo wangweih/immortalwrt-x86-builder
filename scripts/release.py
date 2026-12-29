@@ -175,6 +175,8 @@ def audit_packages(source, policy, database):
 
 
 SENSITIVE = [
+    re.compile(rb'(?i)\btskey-(?:auth|api|client|oauth|webhook)-[A-Za-z0-9_-]+'),
+    re.compile(rb'(?im)^\s*option\s+(?:auth_?key|loginserver_authkey|custom_login_authkey)\s+["\x27]?[^\s"\x27]'),
     re.compile(rb'-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----'),
     re.compile(rb'\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|AKIA[A-Z0-9]{16})\b'),
     re.compile(rb'(?im)^\s*(?:option\s+)?(?:password|passwd|secret|private_key|api_token|username)\s+[:=]?\s*["\x27][^"\x27\r\n]+["\x27]'),
@@ -203,6 +205,7 @@ def audit_image(root):
         'etc/authorized_keys', 'etc/openclash/config/*.yaml', 'etc/openclash/config/*.yml',
         'etc/openclash/backup/*', 'etc/openclash/history/*', 'var/lib/zerotier-one/identity.*',
         'etc/zerotier/*/identity.*', 'etc/zerotier/identity.*', 'etc/.app_store.id',
+        'etc/tailscale/**/*', 'var/lib/tailscale/**/*', 'etc/public-enhanced-services',
         'usr/share/openclash/ui/**/*', 'etc/openclash/*.mmdb', 'etc/openclash/*.dat',
         'etc/openclash/*.mrs', 'lib/firmware/**/*', 'srv/**/*',
     ):

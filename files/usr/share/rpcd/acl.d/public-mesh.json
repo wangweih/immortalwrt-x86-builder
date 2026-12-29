@@ -1,0 +1,7 @@
+{
+    "public-mesh": {
+        "description": "Manage optional mesh networking settings",
+        "read": { "uci": ["mesh_tuning"] },
+        "write": { "uci": ["mesh_tuning"] }
+    }
+}

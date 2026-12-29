@@ -42,6 +42,11 @@ jobs:
           python3 -m unittest discover -s tests/vm
           for script in scripts/*.sh tests/*.sh tests/vm/*.sh; do bash -n "$script"; done
           bash tests/test-upgrade.sh
+          bash tests/test-upgrade-helper.sh
+          bash tests/test-services.sh
+          bash tests/test-zt-guard.sh
+          node --check files/www/luci-static/resources/view/mesh-tuning.js
+          for script in files/usr/sbin/* files/usr/libexec/mesh-zt-guard files/etc/uci-defaults/* files/etc/init.d/* files/etc/hotplug.d/iface/*; do sh -n "$script"; done
 
   build:
     if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
@@ -91,7 +96,7 @@ jobs:
   smoke:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

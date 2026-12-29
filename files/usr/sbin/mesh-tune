@@ -1,0 +1,148 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+state=/var/run/public-mesh
+umask 077
+mkdir -p "$state"
+enabled() { [ "$(uci -q get "mesh_tuning.main.$1")" = 1 ]; }
+valid_port() {
+    case "$1" in ''|*[!0-9]*|0*) return 1 ;; esac
+    [ "$1" -le 65535 ]
+}
+
+port="$(uci -q get tailscale.settings.port || echo 41641)"
+mark='meta mark & 0x00ff0000 == 0x00080000'
+
+# OpenClash recreates its own chains after fw4 loads. Touch only our rule,
+# never the user's custom hook, forwarded clients or other UDP traffic.
+openclash_rules() {
+    local chain handles handle
+    for chain in openclash_mangle_output openclash_mangle_output_v6; do
+        handles="$(nft -a list chain inet fw4 "$chain" 2>/dev/null |
+            awk '/comment "mesh-tailscale-direct" # handle [0-9]+$/ {print $NF}')"
+        nft list chain inet fw4 "$chain" >/dev/null 2>&1 || continue
+        {
+            for handle in $handles; do
+                echo "delete rule inet fw4 $chain handle $handle"
+            done
+            if enabled openclash && valid_port "$port"; then
+                echo "insert rule inet fw4 $chain $mark udp sport $port counter return comment \"mesh-tailscale-direct\""
+            fi
+        } | nft -f -
+    done
+}
+
+render_rules() {
+    local zt_port
+    if enabled discovery && [ -n "$dev" ] && valid_port "$port"; then
+        cat <<EOF
+set mesh_recent4 {
+    type ipv4_addr
+    flags dynamic,timeout
+    timeout 60s
+    size 128
+}
+chain input_wan {
+    iifname "$dev" ip saddr @mesh_recent4 udp dport $port ct state new @th,64,48 0x5453f09f92ac limit rate 30/second burst 60 packets counter accept comment "mesh-discovery-reply"
+}
+EOF
+    elif ! enabled isolate || ! valid_port "$port"; then
+        return 0
+    fi
+    echo 'chain mesh_output {'
+    echo '    type filter hook output priority -149; policy accept;'
+    if enabled discovery && [ -n "$dev" ]; then
+        echo "    meta nfproto ipv4 oifname \"$dev\" $mark udp sport $port @th,64,48 0x5453f09f92ac counter update @mesh_recent4 { ip daddr timeout 60s }"
+    fi
+    if enabled isolate; then
+        echo "    oifname \"zt*\" $mark udp sport $port counter drop comment \"mesh-no-nesting\""
+        zt_port="$(uci -q get zerotier.global.port || echo 9993)"
+        if valid_port "$zt_port"; then
+            echo "    oifname \"tailscale0\" udp sport $zt_port counter drop comment \"mesh-no-zt-in-ts\""
+        fi
+    fi
+    echo '}'
+}
+
+apply_rules() {
+    local active="$state/active.nft"
+    render_rules >"$state/next"
+    if [ ! -s "$state/next" ] && [ ! -e "$active" ]; then return 0; fi
+    cmp -s "$state/next" "$active" && return 0
+    rm -f "$state/previous"
+    if [ -f "$active" ]; then cp "$active" "$state/previous"; fi
+    if [ -s "$state/next" ]; then mv "$state/next" "$active"; else rm -f "$active"; fi
+    if ! fw4 -q check || ! fw4 -q reload; then
+        if [ -f "$state/previous" ]; then mv "$state/previous" "$active"; else rm -f "$active"; fi
+        logger -t mesh-tuning 'Could not apply the requested fw4 rules'
+        return 1
+    fi
+    # fw4 flushes rules but can retain empty chains and dynamic set elements.
+    if [ -f "$state/previous" ]; then
+        if ! grep -qs '^set mesh_recent4 ' "$active"; then
+            nft delete set inet fw4 mesh_recent4 2>/dev/null || true
+        fi
+        if [ ! -f "$active" ]; then
+            nft delete chain inet fw4 mesh_output 2>/dev/null || true
+        fi
+        rm -f "$state/previous"
+    fi
+}
+
+apply_gro() {
+    local saved="$state/gro" old index forwarding list features
+    if [ -s "$saved" ]; then
+        read -r old index forwarding list <"$saved"
+        if [ "$index" = "$(cat "/sys/class/net/$old/ifindex" 2>/dev/null)" ]; then
+            if [ "$old" = "$dev" ] && enabled udp_gro; then
+                ethtool -K "$dev" rx-udp-gro-forwarding on rx-gro-list off
+                return
+            fi
+            ethtool -K "$old" rx-udp-gro-forwarding "$forwarding" rx-gro-list "$list" || return 1
+        fi
+        rm -f "$saved"
+    fi
+    enabled udp_gro && [ -n "$dev" ] || return 0
+    ip -4 route show default dev "$dev" | grep -q '^default' || return 0
+    features="$(ethtool -k "$dev")" || return 1
+    forwarding="$(echo "$features" | awk '$1=="rx-udp-gro-forwarding:" && NF==2 {print $2}')"
+    list="$(echo "$features" | awk '$1=="rx-gro-list:" && NF==2 {print $2}')"
+    [ -n "$forwarding" ] && [ -n "$list" ] || return 0
+    index="$(cat "/sys/class/net/$dev/ifindex")" || return 1
+    echo "$dev $index $forwarding $list" >"$saved"
+    ethtool -K "$dev" rx-udp-gro-forwarding on rx-gro-list off
+}
+
+case "$1" in
+    openclash)
+        exec 8>"$state/openclash.lock"
+        flock -x 8
+        if enabled openclash; then
+            touch "$state/openclash"
+        elif [ ! -f "$state/openclash" ]; then
+            exit 0
+        fi
+        openclash_rules
+        if ! enabled openclash; then rm -f "$state/openclash"; fi
+        ;;
+    apply)
+        exec 9>"$state/apply.lock"
+        flock -x 9
+        if ! enabled discovery && ! enabled isolate && ! enabled udp_gro &&
+           ! enabled openclash && [ ! -f "$state/active.nft" ] && [ ! -f "$state/gro" ]; then
+            if [ -f "$state/openclash" ]; then "$0" openclash; fi
+            exit 0
+        fi
+        uplink="$(uci -q get mesh_tuning.main.uplink || echo wan)"
+        dev=''
+        case "$uplink" in
+            ''|*[!A-Za-z0-9_-]*) ;;
+            *) dev="$(ifstatus "$uplink" 2>/dev/null | jq -r 'select(.up == true) | .l3_device // empty')" ;;
+        esac
+        case "$dev" in *[!A-Za-z0-9_.:-]*|lo|br-lan|tailscale*|zt*) dev='' ;; esac
+        apply_rules
+        "$0" openclash
+        apply_gro || logger -t mesh-tuning 'UDP GRO unavailable on this interface'
+        ;;
+    *) echo 'Usage: mesh-tune apply' >&2; exit 2 ;;
+esac

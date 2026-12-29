@@ -1,0 +1,39 @@
+#!/bin/sh
+previous=/tmp/public-enhanced-previous-theme
+fresh=/tmp/public-enhanced-fresh-install
+
+if [ ! -f "$fresh" ]; then
+    if [ -s "$previous" ]; then
+        IFS= read -r theme <"$previous" || exit 1
+        if [ -n "$theme" ] && [ "$theme" != "$(uci -q get luci.main.mediaurlbase)" ]; then
+            uci set "luci.main.mediaurlbase=$theme" && uci commit luci || exit 1
+        fi
+    fi
+    rm -f "$previous"
+    exit 0
+fi
+
+# Adblock's automatic discovery prefers other installed DNS servers to dnsmasq.
+if uci -q get adblock.global >/dev/null; then
+    uci set adblock.global.adb_enabled=0 &&
+        uci set adblock.global.adb_dns=dnsmasq &&
+        uci set adblock.global.adb_nftforce=0 &&
+        uci commit adblock || exit 1
+fi
+
+# Keep a separate loopback listener available for opt-in DNS testing.
+if uci -q get 'smartdns.@smartdns[0]' >/dev/null; then
+    uci set 'smartdns.@smartdns[0].enabled=0' &&
+        uci set 'smartdns.@smartdns[0].port=6053' &&
+        uci set 'smartdns.@smartdns[0].auto_set_dnsmasq=0' &&
+        uci set 'smartdns.@smartdns[0].bind_device=1' &&
+        uci set 'smartdns.@smartdns[0].bind_device_name=lo' &&
+        uci commit smartdns || exit 1
+fi
+
+if uci -q get upnpd.config >/dev/null; then
+    uci set upnpd.config.enabled=0 &&
+        uci set upnpd.config.secure_mode=1 &&
+        uci commit upnpd || exit 1
+fi
+rm -f "$previous" "$fresh"

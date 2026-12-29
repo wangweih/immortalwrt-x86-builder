@@ -97,6 +97,20 @@ class ReleaseSourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unexpected image file'):
                 release.audit_image(work)
 
+    def test_public_image_rejects_mesh_credentials_and_migration_state(self):
+        for name in ('etc/tailscale/tailscaled.state', 'etc/tailscale/profiles/other',
+                     'etc/public-enhanced-services', 'var/lib/tailscale/tailscaled.state'):
+            with self.subTest(name=name), TemporaryDirectory() as work:
+                artifact = Path(work, name)
+                artifact.parent.mkdir(parents=True)
+                artifact.write_text('synthetic node state')
+                with self.assertRaisesRegex(ValueError, 'unexpected image file'):
+                    release.audit_image(work)
+        self.assertIsNotNone(release.sensitive(b"option authkey 'fixture'"))
+        self.assertIsNotNone(release.sensitive(b"option loginserver_authkey 'fixture'"))
+        self.assertIsNotNone(release.sensitive(b"option custom_login_AuthKey 'abcd1234'"))
+        self.assertIsNotNone(release.sensitive(b"export KEY=tskey-auth-abcdefghij-1234567890"))
+
     def test_rpcd_shadow_reference_is_not_a_preset_password(self):
         with TemporaryDirectory() as work:
             tree = Path(work)

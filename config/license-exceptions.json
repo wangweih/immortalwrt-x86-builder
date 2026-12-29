@@ -172,6 +172,15 @@
       "26.358.08250~5dac2a4": "https://github.com/immortalwrt/luci/tree/5dac2a419ba34bf1c300a7aa54e0afc09489515d/applications/luci-app-rtp2httpd"
     }
   },
+  "luci-app-tailscale-community": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/applications/luci-app-tailscale-community",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-tailscale-community",
+    "version": "26.298.29275~c84adb9"
+  },
   "luci-app-usb-printer": {
     "labels": [
       ""
@@ -263,6 +272,15 @@
       "26.298.29275~c84adb9": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-rtp2httpd",
       "26.358.08250~5dac2a4": "https://github.com/immortalwrt/luci/tree/5dac2a419ba34bf1c300a7aa54e0afc09489515d/applications/luci-app-rtp2httpd"
     }
+  },
+  "luci-i18n-tailscale-community-zh-cn": {
+    "labels": [
+      ""
+    ],
+    "license": "Apache-2.0",
+    "origin": "feeds/luci/applications/luci-app-tailscale-community",
+    "source": "https://github.com/immortalwrt/luci/tree/c84adb975e207ae8b14982191838ec6218d632cd/applications/luci-app-tailscale-community",
+    "version": "26.298.29275~c84adb9"
   },
   "luci-i18n-usb-printer-zh-cn": {
     "labels": [

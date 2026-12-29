@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Read local UCI only. Do not resolve names, contact providers or print values.
+warnings=0
+warn() { echo "$1"; warnings=$((warnings + 1)); }
+setting() { uci -q get "$1" 2>/dev/null || :; }
+on() {
+    case "$(setting "$1")" in 1|on|yes|true|enabled) return 0 ;; *) return 1 ;; esac
+}
+
+local_answer() {
+    local n=0 value
+    while uci -q get "dhcp.@domain[$n]" >/dev/null; do
+        value=$(setting "dhcp.@domain[$n].name")
+        [ "$value" = "$1" ] && return 0
+        n=$((n + 1))
+    done
+    n=0
+    while uci -q get "dhcp.@dnsmasq[$n]" >/dev/null; do
+        for value in $(setting "dhcp.@dnsmasq[$n].address"); do
+            case "$value" in *"/$1/"*) return 0 ;; esac
+        done
+        n=$((n + 1))
+    done
+    return 1
+}
+
+set -f
+i=0
+while uci -q get "ddns.@service[$i]" >/dev/null; do
+    task="ddns.@service[$i]"
+    i=$((i + 1))
+    on "$task.enabled" || continue
+    [ -z "$(setting "$task.dns_server")" ] || continue
+    host=$(setting "$task.lookup_host")
+    if [ -n "$host" ] && local_answer "$host"; then
+        warn 'DDNS 查询名命中本地解析。若反复更新，请为该任务指定能查询公网记录的 DNS 服务器。'
+        break
+    fi
+done
+if on 'firewall.@defaults[0].flow_offloading' || on 'firewall.@defaults[0].flow_offloading_hw'; then
+    i=0
+    while uci -q get "sqm.@queue[$i]" >/dev/null; do
+        if on "sqm.@queue[$i].enabled"; then
+            warn 'SQM 与流量分载同时启用。请检查整形是否生效，必要时关闭分载后复测。'
+            break
+        fi
+        i=$((i + 1))
+    done
+fi
+if on 'smartdns.@smartdns[0].enabled' && on 'smartdns.@smartdns[0].auto_set_dnsmasq' &&
+   on openclash.config.enable && on openclash.config.enable_redirect_dns; then
+    warn 'SmartDNS 和 OpenClash 可能同时接管 DNS。请检查 dnsmasq 的上游与重定向规则。'
+fi
+if on upnpd.config.enabled && ! on upnpd.config.secure_mode; then
+    warn 'UPnP 未启用安全模式，请检查内网设备能否为其他主机申请端口。'
+fi
+if [ "$warnings" = 0 ]; then echo '本地配置检查未发现已知冲突。'; fi

@@ -1,0 +1,14 @@
+#!/bin/sh
+(
+    [ "$INTERFACE" = "$(uci -q get mesh_tuning.main.uplink)" ] || exit 0
+    case "$ACTION" in
+        ifup|ifupdate)
+            /usr/sbin/mesh-tune apply
+            if [ "$ACTION" = ifup ] && [ -n "$DEVICE" ] &&
+               [ "$(uci -q get mesh_tuning.main.zerotier_rebind)" = 1 ]; then
+                /usr/libexec/mesh-zt-guard "$DEVICE" </dev/null >/dev/null 2>&1 &
+            fi
+            ;;
+        ifdown) /usr/sbin/mesh-tune apply ;;
+    esac
+)

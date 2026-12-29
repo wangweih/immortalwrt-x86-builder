@@ -36,7 +36,7 @@ mkdir -p "$root"
 OPENCLASH_TEST_SOURCE="$source_dir" PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$recipe" -v
 python3 "$recipe/prepare_payload.py" "$source_dir" "$root"
 package=luci-app-openclash
-version=0.48.002-r1001
+version=0.48.002-r1002
 
 install -D -m 0644 "$work/openclash-license" "$root/usr/share/licenses/$package/LICENSE"
 install -d "$root/usr/lib/lua/luci/i18n"

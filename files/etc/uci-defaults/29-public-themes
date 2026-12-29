@@ -1,0 +1,21 @@
+#!/bin/sh
+# LuCI's 30_* theme defaults may select a newly registered theme on upgrade.
+uci -q get luci.main >/dev/null || exit 1
+if uci -q get luci.main.mediaurlbase >/dev/null; then
+    uci -q get luci.main.mediaurlbase >/tmp/public-enhanced-previous-theme || exit 1
+fi
+
+uci -q get luci.themes >/dev/null || uci set luci.themes=internal || exit 1
+while read -r name directory; do
+    [ -d "/www/luci-static/$directory" ] || continue
+    uci -q get "luci.themes.$name" >/dev/null ||
+        uci set "luci.themes.$name=/luci-static/$directory" || exit 1
+done <<'THEMES'
+Bootstrap bootstrap
+BootstrapDark bootstrap-dark
+BootstrapLight bootstrap-light
+Argon argon
+Material material
+OpenWrt2020 openwrt2020
+THEMES
+uci commit luci

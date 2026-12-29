@@ -1,0 +1,2 @@
+# Runtime fragments exist only when selected by the administrator.
+include "/var/run/public-mesh/*.nft"

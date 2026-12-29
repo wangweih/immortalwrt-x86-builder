@@ -378,21 +378,40 @@ test "$(uci -q get network.wan.proto)" = dhcp
 case "$(ifstatus wan | jsonfilter -e '@["ipv4-address"][0].address')" in 10.0.2.*) ;; *) exit 1;; esac
 test "$(uci -q get dhcp.lan.interface)" = lan
 fw4 -q check
-for pkg in luci luci-app-store luci-app-openclash luci-app-zerotier ddns-scripts-aliyun dockerd ppp-mod-pppoe; do
+for pkg in luci luci-app-store luci-app-openclash luci-app-zerotier ddns-scripts-aliyun dockerd ppp-mod-pppoe tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn; do
     apk info -e "$pkg" >/dev/null
 done
-for service in openclash zerotier ddns dockerd containerd istore tasks ttyd miniupnpd mwan3; do
+for service in tailscale adblock smartdns sqm nlbwmon openclash zerotier ddns dockerd containerd istore tasks ttyd miniupnpd mwan3; do
     if test -x "/etc/init.d/$service" && "/etc/init.d/$service" enabled; then
         echo "Unexpected startup service: $service"
         exit 1
     fi
 done
-for process in clash_meta zerotier-one dockerd ttyd; do
+for process in clash_meta zerotier-one dockerd ttyd tailscaled; do
     if pidof "$process" >/dev/null; then echo "Unexpected active process: $process"; exit 1; fi
 done
 test -z "$(uci -q get network.wan.username || true)"
 test -z "$(uci -q get network.wan.password || true)"
 test -x /etc/openclash/core/clash_meta
+test -x /usr/sbin/upgrade-x86
+test ! -e /etc/public-enhanced-services
+test ! -e /etc/tailscale/tailscaled.state
+ubus -v list tailscale | grep -q get_settings
+ubus call tailscale get_settings | jq -se 'length == 1 and .[0] == {}' >/dev/null
+if pidof tailscaled >/dev/null; then exit 1; fi
+test "$(uci get luci.themes.Argon)" = /luci-static/argon
+test "$(uci get luci.themes.Material)" = /luci-static/material
+test "$(uci get luci.themes.OpenWrt2020)" = /luci-static/openwrt2020
+test "$(uci get adblock.global.adb_enabled)" = 0
+test "$(uci get adblock.global.adb_dns)" = dnsmasq
+test "$(uci get adblock.global.adb_nftforce)" = 0
+test "$(uci get upnpd.config.enabled)" = 0
+test "$(uci get upnpd.config.secure_mode)" = 1
+test "$(uci get smartdns.@smartdns[0].enabled)" = 0
+test "$(uci get smartdns.@smartdns[0].port)" = 6053
+test "$(uci get smartdns.@smartdns[0].auto_set_dnsmasq)" = 0
+test "$(uci get smartdns.@smartdns[0].bind_device)" = 1
+test "$(uci get smartdns.@smartdns[0].bind_device_name)" = lo
 sysupgrade -b /tmp/first-boot-backup.tar.gz
 test "$(wc -c </tmp/first-boot-backup.tar.gz)" -le 16777216
 rm -f /tmp/first-boot-backup.tar.gz
@@ -424,7 +443,9 @@ def check_runtime(guest):
         "DNS resolver listening and resolving after DHCP",
         timeout=75,
     )
+    guest.wait_remote("ubus -v list tailscale | grep -q get_settings", "Tailscale LuCI RPC", 45)
     guest.remote(RUNTIME_CHECKS)
+    guest.remote(Path(__file__).with_name("check-mesh.sh").read_text())
     if guest.remote("uci -q get uhttpd.main.listen_https || true").strip():
         guest.assert_http(f"https://127.0.0.1:{guest.https_port}/cgi-bin/luci/", "luci", insecure=True)
     else:
@@ -543,7 +564,14 @@ sgdisk -i 2 /dev/nvme0n1 | awk '/^Partition unique GUID:/ {print $4}' >/srv/root
 test -s /srv/root-id-before
 cat /proc/sys/kernel/random/boot_id >/srv/boot-before
 uci set system.@system[0].description='public firmware upgrade QA'
-uci commit system
+uci -q delete luci.themes.Material || true
+uci set luci.main.mediaurlbase=/luci-static/bootstrap-light
+uci set smartdns.@smartdns[0].port=6054
+uci commit
+mkdir -p /etc/tailscale
+echo public-upgrade-test >/etc/tailscale/tailscaled.state
+/etc/init.d/ddns enable
+/etc/init.d/vnstat enable
 touch /usr/share/upgrade-root-rewrite-proof
 sync
 """)
@@ -562,7 +590,11 @@ sha256sum -c /srv/sentinel.sha256
 rm -f /tmp/layout-mismatch.img.gz
 echo "Mismatched geometry refused before writing"
 """)
-    guest.transfer(target, "/tmp/validated-upgrade.img.gz")
+    image = "/tmp/" + target.name
+    guest.transfer(target, image)
+    for name in ("SHA256SUMS", "upgrade-x86.sh"):
+        guest.transfer(target.parent / name, "/tmp/" + name)
+    guest.remote("ln -s " + shlex.quote(image) + " /tmp/validated-upgrade.img.gz")
     guest.remote("""
 set -eu
 sysupgrade -T /tmp/validated-upgrade.img.gz
@@ -574,8 +606,8 @@ grep -Eiq 'preserv|partition' /tmp/erase-layout.log
 """)
     previous_boot = guest.remote("cat /proc/sys/kernel/random/boot_id\n").strip()
     rerun = subprocess.run(
-        guest.ssh + ["sysupgrade /tmp/validated-upgrade.img.gz"],
-        capture_output=True, text=True, timeout=175,
+        guest.ssh + ["sh /tmp/upgrade-x86.sh --apply " + shlex.quote(image)],
+        capture_output=True, text=True, timeout=550,
     )
     (guest.directory / "sysupgrade.log").write_text(rerun.stdout + rerun.stderr)
     if not upgrade_dispatched(rerun.returncode, rerun.stdout, rerun.stderr):
@@ -585,17 +617,60 @@ grep -Eiq 'preserv|partition' /tmp/erase-layout.log
         "reboot following in-place sysupgrade", timeout=540,
     )
     check_root(guest, "nvme0n1p2")
+    guest.wait_remote("test ! -e /etc/public-enhanced-services && /etc/init.d/ddns enabled && "
+                      "/etc/init.d/vnstat enabled && pidof vnstatd >/dev/null",
+                      "restored optional service selection", timeout=60)
     guest.remote("""
 set -eu
 test ! -e /usr/share/upgrade-root-rewrite-proof
 test "$(uci get system.@system[0].description)" = 'public firmware upgrade QA'
+test "$(uci get luci.themes.Material)" = /luci-static/material
+test "$(uci get luci.main.mediaurlbase)" = /luci-static/bootstrap-light
+test "$(uci get smartdns.@smartdns[0].port)" = 6054
+test "$(cat /etc/tailscale/tailscaled.state)" = public-upgrade-test
+if /etc/init.d/tailscale enabled; then exit 1; fi
+test -x /usr/sbin/upgrade-x86
 mkdir -p /srv
 mount /dev/nvme0n1p3 /srv
 sha256sum -c /srv/sentinel.sha256
 block info /dev/nvme0n1p3 | cmp -s /srv/partition-before -
 sgdisk -i 2 /dev/nvme0n1 | awk '/^Partition unique GUID:/ {print $4}' | cmp -s /srv/root-id-before -
-echo "Upgrade replaced rootfs and preserved config and the third partition"
+echo "Upgrade preserved config, theme, service choices, Tailscale directory and the third partition"
 """)
+
+
+def check_backup_guard(guest, image):
+    guest.transfer(image, "/tmp/backup-check.img.gz")
+    guest.remote("""
+set -eu
+sysupgrade -T /tmp/backup-check.img.gz
+echo bad | gzip >/tmp/not-an-archive.gz
+if sysupgrade -T -f /tmp/not-an-archive.gz /tmp/backup-check.img.gz >/tmp/rejected.log 2>&1; then
+    echo "Corrupt configuration archive passed preflight"
+    exit 1
+fi
+cat /tmp/rejected.log
+grep -q 'not a valid tar.gz' /tmp/rejected.log
+rm -f /tmp/not-an-archive.gz
+""")
+    # The previous-release upgrade exercises the old writer. Exercise this
+    # candidate's ramfs, archive validation and write path on its own disk too.
+    previous_boot = guest.remote("cat /proc/sys/kernel/random/boot_id").strip()
+    guest.remote("uci set system.@system[0].description='candidate restore' && uci commit system")
+    result = subprocess.run(
+        guest.ssh + ["sysupgrade /tmp/backup-check.img.gz"],
+        capture_output=True, text=True, timeout=240,
+    )
+    (guest.directory / "self-upgrade.log").write_text(result.stdout + result.stderr)
+    if not upgrade_dispatched(result.returncode, result.stdout, result.stderr):
+        raise RuntimeError("candidate did not enter sysupgrade")
+    guest.wait_remote(
+        f"test \"$(cat /proc/sys/kernel/random/boot_id)\" != {shlex.quote(previous_boot)}",
+        "candidate writer reboot", timeout=540,
+    )
+    check_root(guest, "nvme0n1p2")
+    guest.remote("test \"$(uci get system.@system[0].description)\" = 'candidate restore'")
+    print("Candidate write path and backup restore passed", flush=True)
 
 
 def log_excerpt(path):
@@ -642,6 +717,7 @@ def harness(arguments, work):
         if tap:
             check_pppoe(guest)
         check_istore(guest)
+        check_backup_guard(guest, arguments.efi)
 
     with Guest(work / "efi-usb", primary, key, uefi=True, secondary=secondary, boot_other=True) as guest:
         check_root(guest, "sda2")

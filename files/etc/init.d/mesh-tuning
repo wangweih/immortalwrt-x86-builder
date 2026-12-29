@@ -1,0 +1,28 @@
+#!/bin/sh /etc/rc.common
+START=99
+USE_PROCD=1
+
+boot() {
+    # procd has already enumerated the boot queue before uci-defaults runs.
+    # Start only the restored services that missed that queue, in rc.d order.
+    local pending=/var/run/public-mesh/boot-services link service
+    if [ -f "$pending" ]; then
+        for link in /etc/rc.d/S[0-9][0-9]*; do
+            service="$(basename "$link" | cut -c4-)"
+            grep -Fxq "$service" "$pending" || continue
+            grep -Fxq "$service" /usr/share/public-enhanced/optional-services || continue
+            [ "$link" -ef "/etc/init.d/$service" ] || continue
+            "$link" boot || logger -t mesh-tuning "Unable to start restored service $service"
+        done
+        rm -f "$pending"
+    fi
+    start
+}
+
+start_service() {
+    /usr/sbin/mesh-tune apply
+}
+
+service_triggers() {
+    procd_add_reload_trigger mesh_tuning tailscale zerotier
+}

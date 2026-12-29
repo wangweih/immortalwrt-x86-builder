@@ -1,0 +1,17 @@
+#!/bin/sh
+# Register the UCI reload trigger. All tuning options are off by default.
+/etc/init.d/mesh-tuning enable || exit 1
+
+# An upgrade helper can carry across explicitly enabled optional services.
+saved=/etc/public-enhanced-services
+[ -f "$saved" ] || exit 0
+pending=/var/run/public-mesh/boot-services
+mkdir -p /var/run/public-mesh || exit 1
+while IFS= read -r service; do
+    grep -Fxq "$service" "$saved" || continue
+    [ -x "/etc/init.d/$service" ] || continue
+    "/etc/init.d/$service" enabled && continue
+    "/etc/init.d/$service" enable || exit 1
+    echo "$service" >>"$pending" || exit 1
+done </usr/share/public-enhanced/optional-services
+rm -f "$saved"
