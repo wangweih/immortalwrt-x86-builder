@@ -129,6 +129,18 @@ def installed_package_ids(database):
     return result
 
 
+def reviewed_source(item, review):
+    # Before ImmortalWrt 1155ab7, APK origins repeated the same feed prefix.
+    # Compare the two spellings without rewriting the signed package ledger.
+    if 'origin' in review:
+        origin = re.sub(r'^feeds/(packages|luci)/feeds/\1/', r'feeds/\1/', item.get('origin', ''))
+        if origin != review['origin']:
+            return ''
+    if item['version'] == review.get('version'):
+        return review.get('source', '')
+    return review.get('sources', {}).get(item['version'], '')
+
+
 def audit_packages(source, policy, database):
     approved = json.loads(Path(policy).read_text())
     installed = installed_package_ids(database)
@@ -141,15 +153,15 @@ def audit_packages(source, policy, database):
             violations.append(f'{name} includes firmware or microcode')
         atoms = re.sub(r'\b(?:AND|OR|WITH)\b|[(),/;]', ' ', license_id).split()
         exception = approved.get(name, {})
-        if (item['version'] == exception.get('version')
+        source_url = reviewed_source(item, exception)
+        if (source_url.startswith('https://')
                 and license_id in exception.get('labels', [])
-                and item.get('origin') == exception.get('origin', item.get('origin'))
-                and exception.get('source', '').startswith('https://')
                 and LICENSE.fullmatch(exception.get('license', ''))):
             item['reviewed-license'] = exception['license']
-            item['reviewed-source'] = exception['source']
+            item['reviewed-source'] = source_url
         elif not atoms or not all(LICENSE.fullmatch(atom) for atom in atoms):
-            violations.append(f"{name} {item['version']} has unreviewed license metadata ({license_id!r})")
+            violations.append(f"{name} {item['version']} has unreviewed license metadata "
+                              f"({license_id!r}, origin={item.get('origin')!r})")
         if name not in CUSTOM:
             package_id = installed.get((name, item['version']))
             if package_id is None:

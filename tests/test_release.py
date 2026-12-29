@@ -10,6 +10,49 @@ spec.loader.exec_module(release)
 
 
 class ReleaseSourceTests(unittest.TestCase):
+    def audit_feed_package(self, name, version, origin, label=''):
+        policy = Path(__file__).parents[1] / 'config/license-exceptions.json'
+        with TemporaryDirectory() as work:
+            inventory = Path(work) / 'packages.json'
+            inventory.write_text(json.dumps([{
+                'name': name, 'version': version, 'origin': origin, 'license': label,
+            }]))
+            database = Path(work) / 'installed'
+            database.write_text(f'C:Q2abc123\nP:{name}\nV:{version}\n\n')
+            return release.audit_packages(inventory, policy, database)[0]
+
+    def test_reviewed_feed_origins_keep_the_original_apk_metadata(self):
+        for origin in ('feeds/packages/net/etherwake', 'feeds/packages/feeds/packages/net/etherwake'):
+            with self.subTest(origin=origin):
+                package = self.audit_feed_package('etherwake', '1.09-r5', origin)
+                self.assertEqual(package['reviewed-license'], 'GPL-2.0-or-later')
+                self.assertEqual(package['origin'], origin)
+
+    def test_rtp2httpd_reviews_point_to_the_corresponding_source_revision(self):
+        for name in ('luci-app-rtp2httpd', 'luci-i18n-rtp2httpd-zh-cn'):
+            for version, prefix, commit in (
+                ('26.298.29275~c84adb9', 'feeds/luci/feeds/luci', 'c84adb975e207ae8b14982191838ec6218d632cd'),
+                ('26.358.08250~5dac2a4', 'feeds/luci', '5dac2a419ba34bf1c300a7aa54e0afc09489515d'),
+            ):
+                with self.subTest(name=name, version=version):
+                    origin = f'{prefix}/applications/luci-app-rtp2httpd'
+                    package = self.audit_feed_package(name, version, origin)
+                    self.assertEqual(package['reviewed-license'], 'Apache-2.0')
+                    self.assertEqual(package['reviewed-source'],
+                                     f'https://github.com/immortalwrt/luci/tree/{commit}/applications/luci-app-rtp2httpd')
+
+    def test_feed_reviews_reject_unreviewed_versions_labels_and_origins(self):
+        for version, origin, label in (
+            ('1.09-r6', 'feeds/packages/net/etherwake', ''),
+            ('1.09-r5', 'feeds/packages/net/etherwake', 'Proprietary'),
+            ('1.09-r5', 'feeds/luci/feeds/packages/net/etherwake', ''),
+            ('1.09-r5', 'feeds/packages/net/other', ''),
+            ('1.09-r5', 'feeds/packages/feeds/packages/feeds/packages/net/etherwake', ''),
+        ):
+            with self.subTest(version=version, origin=origin, label=label):
+                with self.assertRaisesRegex(ValueError, 'unreviewed license metadata'):
+                    self.audit_feed_package('etherwake', version, origin, label)
+
     def test_selects_numerically_latest_stable_patch_in_tracking_series(self):
         html = ''.join(f'<a href="{v}/">download</a>' for v in [
             '25.12-SNAPSHOT', '25.12.1', '25.12.9', '25.12.10',
