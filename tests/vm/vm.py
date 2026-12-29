@@ -25,6 +25,9 @@ BASELINE = (
 )
 BASELINE_SHA256 = "63321cd582c61ce0d7cc62823b1594e3401037550e7b3a3c03c4b18c8f368545"
 MIB = 1024 * 1024
+# Without KVM, the guest must still decompress and verify a full 4 GiB
+# stream, write the root, restore the archive and boot before SSH returns.
+UPGRADE_REBOOT_TIMEOUT = 20 * 60
 
 ANSI_CONTROL = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|[()][0-2ABK]|[=>])")
 LOGIN_PROMPT = re.compile(rb"(?:^|\n)root@[^\r\n:]+:[^\r\n#]*#[ \t]")
@@ -184,6 +187,7 @@ class Guest:
         acceleration = ["-accel", "tcg,thread=multi"]
         if os.access("/dev/kvm", os.R_OK | os.W_OK):
             acceleration = ["-accel", "kvm", *acceleration]
+        print("Starting guest", self.directory.name, "with", acceleration[1], flush=True)
         command = [
             "qemu-system-x86_64", "-machine", "q35" if self.uefi else "pc",
             *acceleration, "-cpu", "max",
@@ -614,7 +618,7 @@ grep -Eiq 'preserv|partition' /tmp/erase-layout.log
         raise RuntimeError("sysupgrade did not start")
     guest.wait_remote(
         f"test \"$(cat /proc/sys/kernel/random/boot_id)\" != {shlex.quote(previous_boot)}",
-        "reboot following in-place sysupgrade", timeout=540,
+        "reboot following in-place sysupgrade", timeout=UPGRADE_REBOOT_TIMEOUT,
     )
     check_root(guest, "nvme0n1p2")
     guest.wait_remote("test ! -e /etc/public-enhanced-services && /etc/init.d/ddns enabled && "
@@ -666,7 +670,7 @@ rm -f /tmp/not-an-archive.gz
         raise RuntimeError("candidate did not enter sysupgrade")
     guest.wait_remote(
         f"test \"$(cat /proc/sys/kernel/random/boot_id)\" != {shlex.quote(previous_boot)}",
-        "candidate writer reboot", timeout=540,
+        "candidate writer reboot", timeout=UPGRADE_REBOOT_TIMEOUT,
     )
     check_root(guest, "nvme0n1p2")
     guest.remote("test \"$(uci get system.@system[0].description)\" = 'candidate restore'")

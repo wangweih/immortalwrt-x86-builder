@@ -96,7 +96,7 @@ jobs:
   smoke:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -109,7 +109,12 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy qemu-system-x86 qemu-utils ovmf gdisk e2fsprogs \
-            openssh-client pppoe ppp iproute2 mtools
+            openssh-client pppoe ppp iproute2 mtools acl
+          # Use hardware acceleration on hosted runners that expose KVM.
+          # The guest harness still supports software emulation.
+          if [[ -c /dev/kvm && ( ! -r /dev/kvm || ! -w /dev/kvm ) ]]; then
+            sudo setfacl -m "u:$(id -u):rw" /dev/kvm || echo 'KVM unavailable, using software emulation.'
+          fi
       - name: Boot and exercise both images
         env:
           GH_TOKEN: ${{ github.token }}
