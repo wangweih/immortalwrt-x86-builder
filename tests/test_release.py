@@ -10,6 +10,39 @@ spec.loader.exec_module(release)
 
 
 class ReleaseSourceTests(unittest.TestCase):
+    index = '<a href="25.12.9/"><a href="25.12.10/"><a href="25.12.11-rc1/"><a href="26.01.0/">'
+
+    def test_latest_x86_skips_only_unpublished_target(self):
+        root = 'https://downloads.immortalwrt.org/releases/'
+        routes = {
+            root + '25.12.10/targets/x86/64/sha256sums': 404,
+            root + '25.12.10/targets/x86/64/': 404,
+            root + '25.12.9/targets/x86/64/sha256sums': 200,
+        }
+        self.assertEqual(release.latest_x86(self.index, '25.12', routes.__getitem__), '25.12.9')
+        routes[root + '25.12.10/targets/x86/64/sha256sums'] = 200
+        self.assertEqual(release.latest_x86(self.index, '25.12', routes.__getitem__), '25.12.10')
+
+    def test_release_refuses_older_upstream_before_publishing(self):
+        tags = ['enhanced-25.12.10-012345abcdef', 'enhanced-25.12.9-123456abcdef', 'misc']
+        for version in ('25.12.9', '25.11.15', '24.12.20'):
+            with self.assertRaisesRegex(ValueError, 'downgrade'):
+                release.check_version(version, tags)
+        for version in ('25.12.10', '25.12.11', '26.01.0'):
+            release.check_version(version, tags)
+        release.check_version('25.12.1', [])
+
+    def test_latest_x86_stops_on_incomplete_or_unreachable_target(self):
+        for checksums, directory in [(404, 200), (404, 503), (403, 404), (500, 404)]:
+            def probe(url):
+                if '25.12.9/' in url:
+                    self.fail('must not downgrade on errors')
+                return directory if url.endswith('/') else checksums
+            with self.subTest(checksums=checksums, directory=directory), self.assertRaises(ValueError):
+                release.latest_x86(self.index, '25.12', probe)
+        with self.assertRaises(ValueError):
+            release.latest_x86(self.index, '25.12', lambda url: 404)
+
     def audit_feed_package(self, name, version, origin, label=''):
         policy = Path(__file__).parents[1] / 'config/license-exceptions.json'
         with TemporaryDirectory() as work:

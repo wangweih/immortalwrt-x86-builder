@@ -19,8 +19,12 @@ fetch() {
 series=$(cat config/series)
 [[ $series =~ ^[0-9]{2}\.[0-9]{2}$ ]]
 home_url=https://downloads.immortalwrt.org/releases
-fetch "$home_url/" "$work/releases.html"
-version=$(python3 scripts/release.py latest "$work/releases.html" "$series")
+version=${IMMORTALWRT_VERSION:-}
+if [[ -z $version ]]; then
+    fetch "$home_url/" "$work/releases.html"
+    version=$(python3 scripts/release.py latest-x86 "$work/releases.html" "$series")
+fi
+[[ $version == "$series".* && $version =~ ^[0-9]{2}\.[0-9]{2}\.[0-9]+$ ]]
 base_url="$home_url/$version/targets/x86/64"
 echo "Using ImmortalWrt $version x86/64"
 for filename in sha256sums sha256sums.sig; do

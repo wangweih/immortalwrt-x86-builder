@@ -13,11 +13,50 @@ import tempfile
 from urllib.parse import urlsplit
 
 
-def latest_stable(index, series):
+def stable_versions(index, series):
+    if not re.fullmatch(r'[0-9]{2}\.[0-9]{2}', series):
+        raise ValueError('invalid release series')
     versions = re.findall(r'href="' + re.escape(series) + r'\.(\d+)/"', index)
     if not versions:
         raise ValueError(f"no stable release found for {series}")
-    return f"{series}.{max(map(int, versions))}"
+    return [f"{series}.{v}" for v in sorted(set(map(int, versions)), reverse=True)]
+
+
+def latest_stable(index, series):
+    return stable_versions(index, series)[0]
+
+
+def http_status(url):
+    result = subprocess.run([
+        'curl', '--proto', '=https', '--proto-redir', '=https', '--location', '--silent',
+        '--show-error', '--retry', '3', '--connect-timeout', '15', '--max-time', '45',
+        '--output', os.devnull, '--write-out', '%{http_code}', url,
+    ], check=True, stdout=subprocess.PIPE, text=True)
+    return int(result.stdout)
+
+
+def latest_x86(index, series, probe=http_status):
+    # Release directories can appear before all targets have been published.
+    for version in stable_versions(index, series):
+        target = f'https://downloads.immortalwrt.org/releases/{version}/targets/x86/64/'
+        status = probe(target + 'sha256sums')
+        if status == 200:
+            return version
+        if status != 404:
+            raise ValueError(f'{target}sha256sums returned HTTP {status}')
+        directory = probe(target)
+        if directory != 404:
+            raise ValueError(f'{target} returned HTTP {directory} but sha256sums is missing')
+        print(f'Skipping {version}: x86/64 target not published yet', file=sys.stderr)
+    raise ValueError(f'no published x86/64 target found for {series}')
+
+
+def check_version(version, tags):
+    candidate = tuple(map(int, version.split('.')))
+    for tag in tags:
+        match = re.fullmatch(r'enhanced-(\d+\.\d+\.\d+)-[0-9a-f]{12}', tag.strip())
+        if match and tuple(map(int, match[1].split('.'))) > candidate:
+            raise ValueError(f'refusing to downgrade from {match[1]} to {version}')
 
 
 def build_id(lock):
@@ -262,13 +301,16 @@ def audit_git():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=[
-        'latest', 'signature', 'checksums', 'repos', 'pkg-pins', 'package-audit', 'image-audit', 'git-audit', 'id',
+        'latest', 'latest-x86', 'check-version', 'signature', 'checksums', 'repos', 'pkg-pins',
+        'package-audit', 'image-audit', 'git-audit', 'id',
     ])
     parser.add_argument('values', nargs='*')
     args = parser.parse_args()
     values = args.values
     operations = {
         'latest': lambda: print(latest_stable(Path(values[0]).read_text(), values[1])),
+        'latest-x86': lambda: print(latest_x86(Path(values[0]).read_text(), values[1])),
+        'check-version': lambda: check_version(values[0], sys.stdin),
         'signature': lambda: verify_signature(*values),
         'checksums': lambda: verify_files(values[0], values[1:]),
         'repos': lambda: repositories(*values),

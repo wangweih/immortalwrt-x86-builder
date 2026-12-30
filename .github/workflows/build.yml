@@ -68,7 +68,7 @@ jobs:
         id: cache-version
         run: |
           curl --fail --silent --show-error --retry 3 --max-time 40 https://downloads.immortalwrt.org/releases/ -o "$RUNNER_TEMP/upstream.html"
-          version=$(python3 scripts/release.py latest "$RUNNER_TEMP/upstream.html" "$(cat config/series)")
+          version=$(python3 scripts/release.py latest-x86 "$RUNNER_TEMP/upstream.html" "$(cat config/series)")
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: restore-inputs
@@ -77,6 +77,7 @@ jobs:
           key: immortalwrt-x64-inputs-${{ steps.cache-version.outputs.version }}
       - name: Build both firmware images
         env:
+          IMMORTALWRT_VERSION: ${{ steps.cache-version.outputs.version }}
           IMMORTALWRT_DOWNLOADS: ${{ runner.temp }}/immortalwrt-inputs
         run: bash scripts/build.sh dist
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4

@@ -3,6 +3,7 @@ set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
+scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 out=$(realpath -- "${1:?output directory required}")
 cd "$out"
 [[ $GITHUB_EVENT_NAME == 'schedule' || $GITHUB_EVENT_NAME == 'workflow_dispatch' ]] || fail "Unexpected release trigger."
@@ -14,6 +15,11 @@ tag="enhanced-$version"
 expected_prefix="immortalwrt-$version-x86-64-generic-ext4-"
 [[ -s "${expected_prefix}combined-efi.img.gz" && -s "${expected_prefix}combined.img.gz" ]]
 grep -Fqx "Source revision: $GITHUB_SHA" build-source.txt || fail "Artifact commit differs from workflow commit."
+
+# A stale upstream mirror must never move Latest back to an older stable version.
+gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+    --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' |
+    python3 "$scripts/release.py" check-version "${version%-*}"
 
 existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
     --jq ".[] | select(.tag_name == \"$tag\") | [.id, .draft] | @tsv")
