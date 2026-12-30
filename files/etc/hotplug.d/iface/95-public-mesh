@@ -6,6 +6,8 @@
             /usr/sbin/mesh-tune apply
             if [ "$ACTION" = ifup ] && [ -n "$DEVICE" ] &&
                [ "$(uci -q get mesh_tuning.main.zerotier_rebind)" = 1 ]; then
+                . /usr/libexec/mesh-owners.sh
+                if mesh_legacy_owner zerotier_rebind; then exit 0; fi
                 /usr/libexec/mesh-zt-guard "$DEVICE" </dev/null >/dev/null 2>&1 &
             fi
             ;;

@@ -212,6 +212,10 @@ def audit_image(root):
         'etc/openclash/backup/*', 'etc/openclash/history/*', 'var/lib/zerotier-one/identity.*',
         'etc/zerotier/*/identity.*', 'etc/zerotier/identity.*', 'etc/.app_store.id',
         'etc/tailscale/**/*', 'var/lib/tailscale/**/*', 'etc/public-enhanced-services',
+        'lib/upgrade/keep.d/public-enhanced-services', 'etc/init.d/hs-pair',
+        'etc/rc.d/*hs-pair', 'etc/hotplug.d/iface/97-hs-udp-gro',
+        'etc/hotplug.d/iface/98-zt-wan-guard', 'etc/zt-wan-guard/**/*',
+        'etc/nftables.d/71-hs-disco.nft',
         'usr/share/openclash/ui/**/*', 'etc/openclash/*.mmdb', 'etc/openclash/*.dat',
         'etc/openclash/*.mrs', 'lib/firmware/**/*', 'srv/**/*',
     ):

@@ -6,7 +6,7 @@
 return view.extend({
     render() {
         const map = new form.Map('mesh_tuning', _('组网优化'),
-            _('请先在服务页配置 Tailscale 或 ZeroTier。启用直连探测或隧道隔离会重载防火墙。'));
+            _('请先在服务页配置 Tailscale 或 ZeroTier。启用直连探测或隧道隔离会重载防火墙。升级后若保留了旧版双隧道隔离、UDP 转发合并或 ZeroTier 重拨恢复脚本，对应功能仍由旧脚本管理。请保持对应开关关闭。可运行 router-check 查看。'));
         const section = map.section(form.NamedSection, 'main', 'tuning');
         const uplink = section.option(widgets.NetworkSelect, 'uplink', _('上联网口'),
             _('选择用于上网的逻辑接口，拨号重连后会重新识别实际设备。'));

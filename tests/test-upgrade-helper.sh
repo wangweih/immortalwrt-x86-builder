@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -eu
 cd "$(dirname "$0")/.."
-sandbox=$(mktemp -d)
+sandbox=$(realpath "$(mktemp -d)")
 trap 'rm -rf "$sandbox"' EXIT
 export sandbox
-mkdir -p "$sandbox"/{bin,dev,etc/{init.d,rc.d},lib/upgrade/keep.d,proc/self,sbin,tmp,images}
+mkdir -p "$sandbox"/{bin,dev,etc/{init.d,rc.d,config},lib/upgrade/keep.d,proc/self,sbin,tmp,images}
 mkdir -p "$sandbox"/sys/{class/block/{sda/queue,sda2},firmware/efi}
 
 # Redirect all system paths in a private copy. No host disk or network access.
@@ -14,6 +14,7 @@ import re
 import sys
 root = Path(sys.argv[1])
 script = Path('files/usr/sbin/upgrade-x86').read_text()
+script = script.replace('uid="$(id -u)"', f'uid="{root.stat().st_uid}"')
 script = re.sub(r'/(?:dev/(?!null)|etc/|lib/|proc/|sys/|sbin/sysupgrade|tmp/)',
                 lambda match: str(root) + match.group(), script)
 (root / 'upgrade').write_text(script)
@@ -46,6 +47,10 @@ exit 1
 SH
 cat >"$sandbox/bin/uci" <<'SH'
 #!/bin/sh
+if test "$1 $2 $3" = '-q changes mesh_tuning'; then
+    cat "$sandbox/pending"
+    exit $?
+fi
 test "$1 $2" = '-q get' || exit 2
 awk -v key="$3" 'index($0,key "=") == 1 {print substr($0,length(key)+2); found=1} END {exit !found}' "$sandbox/uci"
 SH
@@ -128,10 +133,26 @@ case "$1" in
     -T) test -s "$2" && test ! -e "$sandbox/fail-preflight" ;;
     -b)
         grep -Fxq "$sandbox/etc/public-enhanced-services" "$sandbox"/lib/upgrade/keep.d/*
-        test "$(cat "$sandbox/etc/public-enhanced-services")" = tailscale
+        grep -Fxq tailscale "$sandbox/etc/public-enhanced-services"
         if test -e "$sandbox/fail-backup"; then exit 17; fi
         if test -e "$sandbox/start-late"; then echo dockerd >"$sandbox/late"; fi
-        tar -czf "$2" -C "$sandbox" etc/public-enhanced-services
+        if test -f "$sandbox/mesh-test"; then
+            # Honor the helper's keep list. OpenWrt also includes root's
+            # crontab and the default Tailscale directory independently.
+            {
+                cat "$sandbox"/lib/upgrade/keep.d/*
+                echo "$sandbox/etc/crontabs/root"
+            } | sed "s|^$sandbox/||" | sort -u >"$sandbox/paths"
+            if test -f "$sandbox/drop-sync"; then
+                grep -v '/port-sync$' "$sandbox/paths" >"$sandbox/partial"
+                mv "$sandbox/partial" "$sandbox/paths"
+            fi
+            tar -czf "$2" -C "$sandbox" -T "$sandbox/paths"
+            cp "$2" "$sandbox/inspected.tar.gz"
+            if test -f "$sandbox/change-watch"; then echo '# modified' >>"$sandbox/etc/zt-wan-guard/watch"; fi
+        else
+            tar -czf "$2" -C "$sandbox" etc/public-enhanced-services
+        fi
         if test -e "$sandbox/large-backup"; then
             dd if=/dev/zero bs=1 count=1 seek=16777216 of="$2" 2>/dev/null
         fi
@@ -140,7 +161,7 @@ case "$1" in
         test "$#" = 3 && test -s "$3"
         test ! -e "$sandbox/etc/public-enhanced-services"
         test -z "$(ls -A "$sandbox/lib/upgrade/keep.d")"
-        test "$(tar -xOzf "$2" etc/public-enhanced-services)" = tailscale
+        tar -xOzf "$2" etc/public-enhanced-services | grep -Fxq tailscale
         ;;
     *) exit 42 ;;
 esac
@@ -301,6 +322,7 @@ rm "$sandbox/etc/n100-profile-initialized"
 printf 'public_x86_layout_matches() { :; }\n' >"$sandbox/lib/upgrade/platform.sh"
 printf '25.12.2-001122334455\n' >"$sandbox/etc/public-enhanced-release"
 touch "$sandbox/etc/public-enhanced-initialized"
+. tests/legacy-helper-cases.sh
 rmdir "$sandbox/sys/firmware/efi"
 sh "$sandbox/upgrade" "$bios"
 verify_clean

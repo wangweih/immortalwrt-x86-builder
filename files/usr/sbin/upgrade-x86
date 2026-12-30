@@ -162,6 +162,142 @@ check_dependencies() {
     if [ "$missing_dns" = 1 ]; then check_dns; fi
 }
 
+# Keep only the active local implementation. The generic switches do not
+# express custom ingress/IPv6 policy or a watchdog's peer and port checks.
+# These paths are added to sysupgrade's private list, never to the image.
+mesh_fail() {
+    fail "Mesh migration: $1. Resolve the old configuration before upgrading."
+}
+
+mesh_file() {
+    local path="$1" member digest
+    member="etc/${path#/etc/}"
+    [ -s "$path" ] && [ -f "$path" ] && [ ! -L "$path" ] &&
+        [ "$(readlink -f "$path")" = "$path" ] ||
+        mesh_fail "missing or unsafe $member"
+    # Never carry a script or policy editable by non-root users.
+    ls -ldn "$path" | awk -v uid="$(id -u)" '
+        $3 == uid && substr($1,6,1) != "w" && substr($1,9,1) != "w" { ok=1 }
+        END {exit !ok}' || mesh_fail "unsafe permissions on $member"
+    digest="$(sha256sum "$path")"
+    printf '%s %s %s\n' "$member" "${digest%% *}" "$path"
+}
+
+mesh_owner() {
+    local flag="$1" package changes
+    shift
+    # 'uci get' can mask the value actually saved to the archive.
+    if [ -e /etc/config/mesh_tuning ] || [ -L /etc/config/mesh_tuning ]; then
+        changes="$(uci -q changes mesh_tuning)" && [ -z "$changes" ] &&
+            [ "$(uci -q get mesh_tuning.main)" = tuning ] ||
+            mesh_fail 'invalid or uncommitted mesh_tuning settings'
+    fi
+    case "$(uci -q get "mesh_tuning.main.$flag" || :)" in
+        ''|0|no|off|false) ;;
+        *) mesh_fail "both legacy and native $flag enabled" ;;
+    esac
+    for package do
+        [ -s "$manifest" ] && grep -q "^$package - " "$manifest" ||
+            mesh_fail "verified firmware.manifest with $package required for $flag"
+    done
+    printf 'feature %s -\n' "$flag"
+}
+
+active_line() {
+    [ -f "$1" ] && awk -v token="$2" '
+        {sub(/#.*/, "")}
+        index($0,token) {found=1}
+        END {exit !found}' "$1"
+}
+
+# This helper must also run standalone on releases without mesh-owners.sh.
+# Match launch commands, not comments, diagnostic messages or backup names.
+watch_count() {
+    awk -v watch=/etc/zt-wan-guard/watch -v mode="$2" '
+        {
+            sub(/#.*/, "")
+            gsub(/["\047]/, "")
+            i = (mode == "cron" ? ($1 ~ /^@/ ? 2 : 6) : 1)
+            if ($i == "exec") i++
+            if ($i ~ /^(\/usr\/bin\/)?setsid$/) i++
+            if ($i ~ /^(\/bin\/)?(a?sh)$/) i++
+            if ($i == watch && $(i+1) ~ /^(event|run)$/) n++
+        }
+        END {print n+0}' "$1"
+}
+
+mesh_plan() {
+    local init=/etc/init.d/hs-pair link start=0 rules=/etc/tailscale/no-nesting.nft
+    local gro=/etc/hotplug.d/iface/97-hs-udp-gro hook=/etc/hotplug.d/iface/98-zt-wan-guard
+    local base=/etc/zt-wan-guard cron=/etc/crontabs/root events=0 jobs=0
+    for link in /etc/rc.d/S[0-9][0-9]hs-pair; do
+        if [ -L "$link" ] || [ -e "$link" ]; then start=$((start + 1)); fi
+    done
+    if [ "$start" != 0 ]; then
+        [ "$start" = 1 ] || mesh_fail 'duplicate isolation startup links'
+        mesh_owner isolate nftables-json
+        mesh_file "$init"
+        mesh_file "$rules"
+        [ -x "$init" ] && active_line "$init" "$rules" && active_line "$rules" 'table inet hs_pair' ||
+            mesh_fail 'unrecognized isolation service'
+        for link in /etc/rc.d/[SK][0-9][0-9]hs-pair; do
+            [ -e "$link" ] || [ -L "$link" ] || continue
+            [ -L "$link" ] && [ "$(readlink -f "$link")" = "$init" ] ||
+                mesh_fail 'invalid isolation service link'
+            case "$(readlink "$link")" in
+                ../init.d/hs-pair|"$init") ;;
+                *) mesh_fail 'unexpected isolation link target' ;;
+            esac
+            printf 'etc/rc.d/%s %s %s\n' "${link##*/}" "$(readlink "$link")" "$link"
+        done
+    fi
+    # netifd sources hotplug files, even without an executable bit.
+    if active_line "$gro" 'rx-udp-gro-forwarding'; then
+        mesh_file "$gro"
+        active_line "$gro" 'rx-udp-gro-forwarding on' && active_line "$gro" 'rx-gro-list off' ||
+            mesh_fail 'unexpected UDP GRO hook'
+        mesh_owner udp_gro ethtool ip-full
+    fi
+    if [ -f "$hook" ]; then events="$(watch_count "$hook" event)"; fi
+    if [ -f "$cron" ]; then jobs="$(watch_count "$cron" cron)"; fi
+    [ "$events" -le 1 ] && [ "$jobs" -le 1 ] || mesh_fail 'duplicate ZeroTier watchdog jobs'
+    if [ "$events" = 1 ] || [ "$jobs" = 1 ]; then
+        mesh_owner zerotier_rebind zerotier nftables-json jq ucode ip-full
+        mesh_file "$base/watch"
+        [ -x "$base/watch" ] || mesh_fail 'disabled ZeroTier watchdog'
+        if [ "$events" = 1 ]; then mesh_file "$hook"; fi
+        if [ "$jobs" = 1 ]; then mesh_file "$cron"; fi
+        for dependency in bindings.uc port-sync site; do
+            if active_line "$base/watch" "/$dependency"; then mesh_file "$base/$dependency"; fi
+        done
+    fi
+}
+
+check_mesh_plan() {
+    mesh_plan >"$work/mesh-current"
+    cmp -s "$work/mesh" "$work/mesh-current" ||
+        mesh_fail 'service choices or files changed during preparation'
+}
+
+verify_mesh_backup() {
+    local member expected path digest
+    while read -r member expected path; do
+        [ "$member" != feature ] || continue
+        [ "$(grep -Fxc "$member" "$work/contents")" = 1 ] ||
+            mesh_fail "missing or duplicate $member in backup"
+        case "$member" in
+            etc/rc.d/*)
+                tar -tvzf "$backup" "$member" | grep -Fq " $member -> $expected" ||
+                    mesh_fail 'startup link lost in backup' ;;
+            *)
+                digest="$(tar -xzOf "$backup" "$member" | sha256sum)"
+                [ "${digest%% *}" = "$expected" ] || mesh_fail "backup mismatch for $member" ;;
+        esac
+    done <"$work/mesh"
+    check_mesh_plan
+    awk '$1=="feature" {print "Preserving local " $2 " (native equivalent stays off)."}' "$work/mesh"
+}
+
 base=https://github.com/wangweih/immortalwrt-x86-builder/releases
 suffix="-x86-64-generic-ext4-$format.img.gz"
 if [ "$#" -eq 0 ]; then
@@ -190,6 +326,7 @@ else
 fi
 if [ -f "$manifest" ]; then verify_asset firmware.manifest; fi
 check_dependencies
+mesh_plan >"$work/mesh"
 if [ "$#" -eq 0 ]; then download "$pinned/$name" "$image"; else cp "$1" "$image"; fi
 verify_asset "$name"
 gzip -t "$image" || fail 'Corrupt firmware archive.'
@@ -212,6 +349,7 @@ reserve "$keep"
 created_keep=1
 printf '%s\n' "$services" >"$keep"
 if [ -d /etc/tailscale ]; then printf '%s\n' /etc/tailscale/ >>"$keep"; fi
+awk '$1!="feature" && $1 !~ /^etc\/tailscale\// {print $3}' "$work/mesh" >>"$keep"
 backup="$work/config.tar.gz"
 /sbin/sysupgrade -b "$backup" || fail 'Configuration backup failed.'
 remove_markers
@@ -226,6 +364,7 @@ if [ -s /etc/tailscale/tailscaled.state ]; then
         fail 'Tailscale state missing from configuration backup.'
 fi
 
+verify_mesh_backup
 printf 'Verified %s (%s), system layout and configuration backup.\n' "$version" "$format"
 if [ "$apply" = 0 ]; then
     echo 'Check only. Back up settings and data separately before running with --apply.'
@@ -233,5 +372,6 @@ if [ "$apply" = 0 ]; then
 fi
 # Service state can change during a long download or backup.
 check_dependencies
+check_mesh_plan
 # The RAM-resident upgrade stage needs the image after SSH disconnects.
 exec /sbin/sysupgrade -f "$backup" "$image"

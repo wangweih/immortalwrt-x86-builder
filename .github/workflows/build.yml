@@ -45,8 +45,9 @@ jobs:
           bash tests/test-upgrade-helper.sh
           bash tests/test-services.sh
           bash tests/test-zt-guard.sh
+          bash tests/test-mesh-owners.sh
           node --check files/www/luci-static/resources/view/mesh-tuning.js
-          for script in files/usr/sbin/* files/usr/libexec/mesh-zt-guard files/etc/uci-defaults/* files/etc/init.d/* files/etc/hotplug.d/iface/*; do sh -n "$script"; done
+          for script in files/usr/sbin/* files/usr/libexec/mesh-zt-guard files/usr/libexec/mesh-owners.sh files/etc/uci-defaults/* files/etc/init.d/* files/etc/hotplug.d/iface/*; do sh -n "$script"; done
 
   build:
     if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch

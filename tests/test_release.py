@@ -113,7 +113,11 @@ class ReleaseSourceTests(unittest.TestCase):
 
     def test_public_image_rejects_mesh_credentials_and_migration_state(self):
         for name in ('etc/tailscale/tailscaled.state', 'etc/tailscale/profiles/other',
-                     'etc/public-enhanced-services', 'var/lib/tailscale/tailscaled.state'):
+                     'etc/public-enhanced-services', 'var/lib/tailscale/tailscaled.state',
+                     'lib/upgrade/keep.d/public-enhanced-services', 'etc/init.d/hs-pair',
+                     'etc/rc.d/S78hs-pair', 'etc/hotplug.d/iface/97-hs-udp-gro',
+                     'etc/hotplug.d/iface/98-zt-wan-guard', 'etc/zt-wan-guard/site',
+                     'etc/zt-wan-guard/watch', 'etc/nftables.d/71-hs-disco.nft'):
             with self.subTest(name=name), TemporaryDirectory() as work:
                 artifact = Path(work, name)
                 artifact.parent.mkdir(parents=True)

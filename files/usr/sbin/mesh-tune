@@ -1,10 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
+. /usr/libexec/mesh-owners.sh
 state=/var/run/public-mesh
 umask 077
 mkdir -p "$state"
-enabled() { [ "$(uci -q get "mesh_tuning.main.$1")" = 1 ]; }
+enabled() {
+    [ "$(uci -q get "mesh_tuning.main.$1")" = 1 ] && ! mesh_legacy_owner "$1"
+}
 valid_port() {
     case "$1" in ''|*[!0-9]*|0*) return 1 ;; esac
     [ "$1" -le 65535 ]
@@ -91,6 +94,11 @@ apply_rules() {
 
 apply_gro() {
     local saved="$state/gro" old index forwarding list features
+    if mesh_legacy_owner udp_gro; then
+        # A previous native snapshot must not undo the migrated hook.
+        rm -f "$saved"
+        return 0
+    fi
     if [ -s "$saved" ]; then
         read -r old index forwarding list <"$saved"
         if [ "$index" = "$(cat "/sys/class/net/$old/ifindex" 2>/dev/null)" ]; then

@@ -13,6 +13,10 @@ case "$uplink" in ''|*[!a-zA-Z0-9_-]*) exit 2 ;; esac
 state=/var/run/mesh-zt-guard
 healthy=$state/healthy-$uplink
 enabled() {
+    if [ -x /etc/zt-wan-guard/watch ]; then
+        . /usr/libexec/mesh-owners.sh
+        if mesh_legacy_owner zerotier_rebind; then return 1; fi
+    fi
     [ "$(uci -q get mesh_tuning.main.zerotier_rebind)" = 1 ] &&
         [ "$(configured_uplink)" = "$uplink" ] &&
         [ "$(uci -q get zerotier.global.enabled)" = 1 ]

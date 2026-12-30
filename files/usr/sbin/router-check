@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Read local UCI only. Do not resolve names, contact providers or print values.
+# Local settings and launch points only. Do not contact providers or print values.
+. /usr/libexec/mesh-owners.sh
 warnings=0
 warn() { echo "$1"; warnings=$((warnings + 1)); }
 setting() { uci -q get "$1" 2>/dev/null || :; }
@@ -26,6 +27,17 @@ local_answer() {
 }
 
 set -f
+mesh_status() {
+    mesh_legacy_owner "$1" || return 0
+    if on "mesh_tuning.main.$1"; then
+        warn "$2由旧版脚本管理，已跳过同名优化。建议关闭组网优化中的对应开关。"
+    else
+        echo "$2由旧版脚本管理。"
+    fi
+}
+mesh_status isolate '双隧道隔离'
+mesh_status udp_gro 'UDP 转发合并'
+mesh_status zerotier_rebind 'ZeroTier 重拨恢复'
 i=0
 while uci -q get "ddns.@service[$i]" >/dev/null; do
     task="ddns.@service[$i]"
