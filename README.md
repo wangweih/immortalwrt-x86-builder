@@ -17,9 +17,22 @@
 
 ## 插件与硬件
 
-- 预装中文 LuCI、iStore、OpenClash＋Mihomo、Tailscale、ZeroTier、WireGuard、阿里云 DDNS、Docker、DNS/流控和监控工具。新装默认 Bootstrap，升级时补齐已安装主题的菜单项，保留原有主题选择。OpenClash、组网、DDNS、Docker 等服务由使用者配置并开启。
+- 预装中文 LuCI、iStore、OpenClash＋Mihomo、Tailscale、ZeroTier、WireGuard、阿里云 DDNS、DNS/流控和监控工具。新装默认 Bootstrap，升级时补齐已安装主题的菜单项，保留原有主题选择。OpenClash、组网、DDNS 等服务由使用者配置并开启。
 - 镜像保留官方同版 APK 源。iStore 的 APK 版依赖清理做成项目补丁，随整包固件更新。OpenClash 保留 LuCI 与 Mihomo，外部仪表盘和规则数据可按需自行选装。安装第三方插件前，请核对其上游兼容性与许可证。每版的 `firmware.manifest` 列出实际预装软件。
 - 支持范围是上游 `x86/64 generic`。QEMU 测试覆盖 NVMe、VirtIO 和 Intel 模拟网卡。预装 Intel `igc`、`igb`、`e1000e` 与 Realtek `r8125`、`r8126` 等开源驱动。实机网口覆盖以各版本的验收记录为准。依赖专有固件的设备（例如特定 Broadcom 网卡和部分 `r8169` 设备）请先用其它网口装机，再评估是否从相同上游版本补装。 [上游网卡驱动](https://github.com/immortalwrt/immortalwrt/blob/v25.12.2/package/kernel/linux/modules/netdevices.mk)
+
+### 组件兼容性
+
+以下调整来自对 `25.12.2-c08828c37d5b` 公开镜像的隔离虚拟机复测。表内组件已从预装清单移出。按需安装时请核对当前内核、端口、规则和数据目录。
+
+| 移出预装的组件 | 复测结果与保留功能 |
+|---|---|
+| Docker、Dockerman | 即使服务停用，dockerd 也会通过系统配置启用 IPv4/IPv6 网桥过滤。独立网桥的 UDP 转发在开启时失败，关闭后恢复。保留虚拟网卡支持。 |
+| mwan3 | 规则 `0x100/0x3f00` 会匹配 OpenClash 的 `0x162` 标记，非 TUN 模式下可使应交给本地 UDP 代理的流量走 WAN。保留 PBR，默认关闭。 |
+| Unbound、HTTPS DNS Proxy | 前者默认与 dnsmasq 争用 53，后者启用后重复重定向 53 并拒绝 853。保留 dnsmasq-full、回环 SmartDNS 和使用 dnsmasq 的 Adblock。 |
+| AdGuard Home | 停用时仍覆盖 Transmission 设置的全局收发缓冲上限。使用其他 DNS 服务前请先规划监听端口。 |
+| nlbwmon | 在该版本内核加载 FullCone 时，测试中漏记短连接。保留防火墙所需模块、vnStat 和 LuCI 统计，后两者提供接口及系统统计。 |
+| FileBrowser、OpenVPN 管理页 | 独立 FileBrowser 默认以根目录为文件范围，首次启动使用预设管理员凭据。保留 LuCI 文件管理器。旧镜像只带 OpenVPN 页面，未安装其守护进程。 |
 
 ## 组网与日常检查
 
@@ -35,14 +48,16 @@ Tailscale 随同系列的 ImmortalWrt 正式版软件源更新。先在「系统
 | 双隧道隔离 | 避免本机 Tailscale、ZeroTier 主端口经对方虚拟网卡发送隧道数据。需要嵌套连接时请保持关闭。 |
 | ZeroTier 重拨恢复 | 仅在单一受管进程、单 IPv4 出口等条件下，重拨稳定后两次确认旧 UDP 绑定仍指向已消失的接口，才请求 procd 重启进程。设有冷却时间。 |
 
-新装保留 dnsmasq 主解析。Adblock、SmartDNS 和 UPnP 默认关闭。SmartDNS 预留本机回环端口 `6053`，不自动改写 dnsmasq 上游，UPnP 预设安全模式。升级沿用已有配置。运行 `router-check` 可只读排查 DDNS 查询名与本地解析重名、SQM 与流量分载并用、DNS 接管冲突和 UPnP 安全模式。它不会发起网络请求或打印域名、地址和凭据。若 DDNS 因内外网同名而反复更新，请在该任务里单独配置能查到公网记录的 DNS 服务器。
+新装由 dnsmasq 提供主解析，默认不强制重定向客户端 DNS。Adblock、SmartDNS 和 UPnP 默认关闭。SmartDNS 预留本机回环端口 `6053`，不自动改写 dnsmasq 上游，UPnP 预设安全模式。升级沿用已有配置。运行 `router-check` 可只读排查 DDNS 查询名与本地解析重名、SQM 与流量分载并用、DNS 接管冲突和 UPnP 安全模式。它不会发起网络请求或打印域名、地址和凭据。若 DDNS 因内外网同名而反复更新，请在该任务里单独配置能查到公网记录的 DNS 服务器。
 
 ## 升级和回退
 
 **先从本地网络备份配置到另一台设备，单独备份数据分区，准备可启动的回退盘。** 升级助手适用于本项目已初始化的 ImmortalWrt 25.12.x x86/64，以及带兼容分区保护的早期 N100 v1.1 UEFI 安装。它要求第二分区是 4 GiB ext4，启动模式与分区布局匹配。其他固件、改过布局的系统和无法通过检查的设备请用备用盘安装，切勿强制刷写。
 
+**从旧版迁移时请用目标版本附带的脚本。** `25.12.2-c08828c37d5b` 的内置助手和旧版 LuCI 直接刷写都缺少组件迁移检查。新助手会核对目标包清单，发现七项已移出预装的服务仍运行或自启、或发现部分本机 DNS 依赖未迁移时，会在写盘前停止。请先确认替代方案，单独迁移应用数据（尤其是根分区上的 Docker 数据）并验证 DNS、上网和远程管理，再停用原服务。保留配置无法自动重装软件或保留整个根分区。依赖尚未迁移时请继续使用原系统。
+
 1. 新版在路由器终端运行 `upgrade-x86`，默认只下载并检查。旧版请从[同一正式发布](https://github.com/wangweih/immortalwrt-x86-builder/releases/latest)下载 `upgrade-x86.sh` 和 `SHA256SUMS`。在可信电脑上对照校验值确认脚本，再传到路由器的 `/tmp`，运行 `sh /tmp/upgrade-x86.sh`。
-2. 在线检查会固定本次查询到的发布标签，匹配 UEFI 或 BIOS，校验 SHA-256、压缩包、系统盘和配置备份。希望严格锁定已检查版本或路由器无法访问 GitHub 时，把同一可信版本的原名 `.img.gz` 和 `SHA256SUMS` 放在同一目录，在命令末尾加镜像绝对路径。预留足够的 `/tmp` 空间存放镜像副本。
+2. 在线检查会固定本次查询到的发布标签，匹配 UEFI 或 BIOS，校验 SHA-256、压缩包、系统盘和配置备份。希望严格锁定已检查版本或路由器无法访问 GitHub 时，把同一可信版本的原名 `.img.gz`、`firmware.manifest` 和 `SHA256SUMS` 放在同一目录，在命令末尾加镜像绝对路径。离线缺少清单时，助手按七项服务都未预装处理。预留足够的 `/tmp` 空间存放镜像副本。
 3. 确认检查结果、备份和供电后，运行 `upgrade-x86 --apply` 或 `sh /tmp/upgrade-x86.sh --apply` 才会写入并重启。离线时仍需在末尾加同一镜像路径。在线模式每次重新查询最新版本。助手仅在设备上生成临时备份，保留系统配置、默认 Tailscale 状态目录和[支持的可选服务](config/disabled-services.txt)自启选择。自装程序、非默认状态目录和额外脚本请另行备份。重启后核对网络、组网身份、服务和数据挂载。
 
 - 已装本项目的系统也可通过 LuCI 上传对应启动模式的镜像，或先以 `sysupgrade -T <镜像>` 检查，再从普通升级入口写入。使用普通入口时请在升级后复核可选服务的自启开关。

@@ -28,6 +28,20 @@ class ReleaseSourceTests(unittest.TestCase):
                 self.assertEqual(package['reviewed-license'], 'GPL-2.0-or-later')
                 self.assertEqual(package['origin'], origin)
 
+    def test_transitive_dependencies_cannot_reintroduce_retired_components(self):
+        for name in ('kmod-br-netfilter', 'dockerd', 'mwan3', 'nlbwmon', 'unbound-daemon',
+                     'https-dns-proxy', 'adguardhome', 'filebrowser', 'luci-app-openvpn',
+                     'luci-i18n-mwan3-zh-cn'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'excluded package'):
+                self.audit_feed_package(name, '1-r1', 'feeds/packages/net/' + name, 'MIT')
+
+    def test_shared_network_dependencies_remain_eligible(self):
+        for name in ('dnsmasq-full', 'kmod-nft-fullcone', 'kmod-nf-conntrack-netlink',
+                     'smartdns', 'pbr', 'kmod-tun', 'kmod-wireguard', 'luci-app-filemanager'):
+            with self.subTest(name=name):
+                pkg = self.audit_feed_package(name, '1-r1', 'feeds/packages/net/' + name, 'MIT')
+                self.assertEqual(pkg['name'], name)
+
     def test_rtp2httpd_reviews_point_to_the_corresponding_source_revision(self):
         for name in ('luci-app-rtp2httpd', 'luci-i18n-rtp2httpd-zh-cn'):
             for version, prefix, commit in (

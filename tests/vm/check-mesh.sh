@@ -15,11 +15,18 @@ uci set ddns.vmcheck.lookup_host=router.example.invalid
 uci set sqm.vmcheck=queue
 uci set sqm.vmcheck.enabled=1
 uci set firewall.@defaults[0].flow_offloading=1
+uci set dhcp.@dnsmasq[0].dns_redirect=1
+uci set openclash.config.enable=1
+uci set openclash.config.enable_redirect_dns=2
 router-check >/tmp/vmcheck.log
+grep -q 'dnsmasq.*OpenClash' /tmp/vmcheck.log
 grep -q DDNS /tmp/vmcheck.log
 grep -q SQM /tmp/vmcheck.log
 if grep -q example.invalid /tmp/vmcheck.log; then exit 1; fi
 uci set ddns.vmcheck.dns_server=192.0.2.53
+uci set dhcp.@dnsmasq[0].dns_redirect=0
+if router-check | grep -q 'dnsmasq.*OpenClash'; then exit 1; fi
+uci revert openclash
 if router-check | grep -q DDNS; then exit 1; fi
 uci revert dhcp
 uci revert ddns

@@ -28,6 +28,9 @@ uci set luci.main.mediaurlbase=/luci-static/bootstrap-light
 uci set luci.themes.Argon=/luci-static/custom
 uci set adblock.global=adblock
 uci set adblock.global.adb_enabled=1
+uci set 'dhcp.@dnsmasq[0]=dnsmasq'
+uci set 'dhcp.@dnsmasq[0].dns_redirect=1'
+uci set 'dhcp.@dnsmasq[0].server=127.0.0.1#6054'
 uci set upnpd.config=upnpd
 uci set upnpd.config.enabled=1
 uci set 'smartdns.@smartdns[0]=smartdns'
@@ -42,6 +45,7 @@ test "$(uci get luci.themes.Material)" = /luci-static/material
 test ! -e "$fixture/uci/luci.themes.OpenWrt2020"
 test "$(uci get 'smartdns.@smartdns[0].port')" = 6054
 test "$(uci get adblock.global.adb_enabled)" = 1
+test "$(uci get 'dhcp.@dnsmasq[0].dns_redirect')" = 1
 test "$(uci get upnpd.config.enabled)" = 1
 
 mkdir "$fixture/www/luci-static/openwrt2020"
@@ -54,6 +58,8 @@ test "$(uci get luci.main.mediaurlbase)" = /luci-static/bootstrap
 test "$(uci get adblock.global.adb_enabled)" = 0
 test "$(uci get adblock.global.adb_dns)" = dnsmasq
 test "$(uci get adblock.global.adb_nftforce)" = 0
+test "$(uci get 'dhcp.@dnsmasq[0].dns_redirect')" = 0
+test "$(uci get 'dhcp.@dnsmasq[0].server')" = '127.0.0.1#6054'
 test "$(uci get upnpd.config.enabled)" = 0
 test "$(uci get upnpd.config.secure_mode)" = 1
 test "$(uci get 'smartdns.@smartdns[0].enabled')" = 0

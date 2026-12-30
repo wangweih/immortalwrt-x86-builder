@@ -29,7 +29,9 @@ if [[ -n $existing ]]; then
 fi
 
 gh release create "$tag" --draft --target "$GITHUB_SHA" --title "ImmortalWrt x86 增强版 $version" \
-    --notes "根据 ImmortalWrt ${version%-*} 正式版构建。EFI 与 Legacy BIOS 镜像均为 ext4，系统分区 4 GiB。请先核对 SHA256SUMS，再按照 README 选择镜像。版本随附构建清单和对应源码索引，项目脚本与补丁见此版本源码。" \
+    --notes "根据 ImmortalWrt ${version%-*} 正式版构建。EFI 与 Legacy BIOS 镜像均为 ext4，系统分区 4 GiB。请先核对 SHA256SUMS，再按照 README 选择镜像。
+
+升级前请单独备份数据。Docker、mwan3、Unbound、HTTPS DNS Proxy、AdGuard Home、nlbwmon、FileBrowser 和 OpenVPN 界面已移出预装。旧版请用本次发布的 upgrade-x86.sh 检查服务依赖，确认迁移方案后再升级。旧助手和 LuCI 直接刷写缺少这项检查。详见[升级说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#升级和回退)。" \
     --repo "$GITHUB_REPOSITORY"
 
 assets=( *.img.gz SHA256SUMS upgrade-x86.sh build-version build-source.txt build-lock.json packages.json firmware.manifest \

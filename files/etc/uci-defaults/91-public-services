@@ -13,6 +13,11 @@ if [ ! -f "$fresh" ]; then
     exit 0
 fi
 
+# Leave client DNS interception to a single explicitly configured service.
+if uci -q get 'dhcp.@dnsmasq[0]' >/dev/null; then
+    uci set 'dhcp.@dnsmasq[0].dns_redirect=0' && uci commit dhcp || exit 1
+fi
+
 # Adblock's automatic discovery prefers other installed DNS servers to dnsmasq.
 if uci -q get adblock.global >/dev/null; then
     uci set adblock.global.adb_enabled=0 &&

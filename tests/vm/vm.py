@@ -382,10 +382,10 @@ test "$(uci -q get network.wan.proto)" = dhcp
 case "$(ifstatus wan | jsonfilter -e '@["ipv4-address"][0].address')" in 10.0.2.*) ;; *) exit 1;; esac
 test "$(uci -q get dhcp.lan.interface)" = lan
 fw4 -q check
-for pkg in luci luci-app-store luci-app-openclash luci-app-zerotier ddns-scripts-aliyun dockerd ppp-mod-pppoe tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn; do
+for pkg in luci luci-app-store luci-app-openclash luci-app-zerotier ddns-scripts-aliyun dnsmasq-full smartdns adblock luci-app-filemanager vnstat2 ppp-mod-pppoe tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn; do
     apk info -e "$pkg" >/dev/null
 done
-for service in tailscale adblock smartdns sqm nlbwmon openclash zerotier ddns dockerd containerd istore tasks ttyd miniupnpd mwan3; do
+for service in tailscale adblock smartdns sqm pbr openclash zerotier ddns istore tasks ttyd miniupnpd; do
     if test -x "/etc/init.d/$service" && "/etc/init.d/$service" enabled; then
         echo "Unexpected startup service: $service"
         exit 1
@@ -416,10 +416,30 @@ test "$(uci get smartdns.@smartdns[0].port)" = 6053
 test "$(uci get smartdns.@smartdns[0].auto_set_dnsmasq)" = 0
 test "$(uci get smartdns.@smartdns[0].bind_device)" = 1
 test "$(uci get smartdns.@smartdns[0].bind_device_name)" = lo
+test "$(uci get dhcp.@dnsmasq[0].dns_redirect)" = 0
+if nft list ruleset | grep -q 'DNSMASQ HIJACK'; then exit 1; fi
+netstat -lnutp | awk '$4 ~ /:53$/ { seen++; if ($NF !~ /[/]dnsmasq$/) bad=1 } END { exit (bad || !seen) }'
 sysupgrade -b /tmp/first-boot-backup.tar.gz
 test "$(wc -c </tmp/first-boot-backup.tar.gz)" -le 16777216
 rm -f /tmp/first-boot-backup.tar.gz
 echo "LAN, WAN DHCP, LAN DNS, firewall, enhanced packages, service defaults and backup sizing passed"
+"""
+
+
+COMPONENT_CHECKS = """
+set -eu
+for app in adguardhome https-dns-proxy unbound dockerd mwan3 nlbwmon filebrowser openvpn; do
+    if [ -e "/etc/init.d/$app" ] || grep -Fxq "$app" /usr/share/public-enhanced/optional-services; then
+        echo "Retired service present: $app"
+        exit 1
+    fi
+done
+test ! -f /etc/sysctl.d/12-br-netfilter-ip.conf
+test ! -f /etc/sysctl.d/50-adguardhome.conf
+for flag in /proc/sys/net/bridge/bridge-nf-call-iptables /proc/sys/net/bridge/bridge-nf-call-ip6tables; do
+    [ ! -e "$flag" ] || test "$(cat "$flag")" = 0
+done
+echo "Retired services absent and bridge filtering defaults passed"
 """
 
 
@@ -449,6 +469,8 @@ def check_runtime(guest):
     )
     guest.wait_remote("ubus -v list tailscale | grep -q get_settings", "Tailscale LuCI RPC", 45)
     guest.remote(RUNTIME_CHECKS)
+    guest.remote(COMPONENT_CHECKS)
+    guest.remote(Path(__file__).with_name("check-bridge.sh").read_text())
     guest.remote(Path(__file__).with_name("check-mesh.sh").read_text())
     if guest.remote("uci -q get uhttpd.main.listen_https || true").strip():
         guest.assert_http(f"https://127.0.0.1:{guest.https_port}/cgi-bin/luci/", "luci", insecure=True)
@@ -571,6 +593,7 @@ uci set system.@system[0].description='public firmware upgrade QA'
 uci -q delete luci.themes.Material || true
 uci set luci.main.mediaurlbase=/luci-static/bootstrap-light
 uci set smartdns.@smartdns[0].port=6054
+uci set dhcp.@dnsmasq[0].dns_redirect=1
 uci commit
 mkdir -p /etc/tailscale
 echo public-upgrade-test >/etc/tailscale/tailscaled.state
@@ -596,9 +619,23 @@ echo "Mismatched geometry refused before writing"
 """)
     image = "/tmp/" + target.name
     guest.transfer(target, image)
-    for name in ("SHA256SUMS", "upgrade-x86.sh"):
+    for name in ("SHA256SUMS", "upgrade-x86.sh", "firmware.manifest"):
         guest.transfer(target.parent / name, "/tmp/" + name)
     guest.remote("ln -s " + shlex.quote(image) + " /tmp/validated-upgrade.img.gz")
+    guest.remote("image=" + shlex.quote(image) + """
+if [ -x /etc/init.d/dockerd ]; then
+    /etc/init.d/dockerd enable
+    if sh /tmp/upgrade-x86.sh "$image" >/tmp/migration-test.log 2>&1; then
+        echo "Accepted an enabled Docker service missing in the new image"
+        exit 1
+    fi
+    grep -q dockerd /tmp/migration-test.log
+    /etc/init.d/dockerd enabled
+    /etc/init.d/dockerd disable
+    sha256sum -c /srv/sentinel.sha256
+    echo "Stopped migration before removing an enabled service"
+fi
+""")
     guest.remote("""
 set -eu
 sysupgrade -T /tmp/validated-upgrade.img.gz
@@ -624,6 +661,7 @@ grep -Eiq 'preserv|partition' /tmp/erase-layout.log
     guest.wait_remote("test ! -e /etc/public-enhanced-services && /etc/init.d/ddns enabled && "
                       "/etc/init.d/vnstat enabled && pidof vnstatd >/dev/null",
                       "restored optional service selection", timeout=60)
+    guest.remote(COMPONENT_CHECKS)
     guest.remote("""
 set -eu
 test ! -e /usr/share/upgrade-root-rewrite-proof
@@ -631,6 +669,7 @@ test "$(uci get system.@system[0].description)" = 'public firmware upgrade QA'
 test "$(uci get luci.themes.Material)" = /luci-static/material
 test "$(uci get luci.main.mediaurlbase)" = /luci-static/bootstrap-light
 test "$(uci get smartdns.@smartdns[0].port)" = 6054
+test "$(uci get dhcp.@dnsmasq[0].dns_redirect)" = 1
 test "$(cat /etc/tailscale/tailscaled.state)" = public-upgrade-test
 if /etc/init.d/tailscale enabled; then exit 1; fi
 test -x /usr/sbin/upgrade-x86

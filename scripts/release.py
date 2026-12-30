@@ -144,11 +144,17 @@ def reviewed_source(item, review):
 def audit_packages(source, policy, database):
     approved = json.loads(Path(policy).read_text())
     installed = installed_package_ids(database)
+    # ImageBuilder exclusions affect the requested set. Dependencies may
+    # still pull a package back in, so audit the resolved closure as well.
+    profile = Path(__file__).resolve().parents[1] / 'config/enhanced-packages.txt'
+    excluded = {p[1:] for p in profile.read_text().splitlines() if p.startswith('-')}
     result = []
     violations = []
     for item in json.loads(Path(source).read_text()):
         name = item['name']
         license_id = item.get('license', '')
+        if name in excluded:
+            violations.append(f'excluded package reintroduced: {name}')
         if DENY_PACKAGE.search(name):
             violations.append(f'{name} includes firmware or microcode')
         atoms = re.sub(r'\b(?:AND|OR|WITH)\b|[(),/;]', ' ', license_id).split()

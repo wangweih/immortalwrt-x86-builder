@@ -48,9 +48,17 @@ if on 'firewall.@defaults[0].flow_offloading' || on 'firewall.@defaults[0].flow_
         i=$((i + 1))
     done
 fi
-if on 'smartdns.@smartdns[0].enabled' && on 'smartdns.@smartdns[0].auto_set_dnsmasq' &&
-   on openclash.config.enable && on openclash.config.enable_redirect_dns; then
-    warn 'SmartDNS 和 OpenClash 可能同时接管 DNS。请检查 dnsmasq 的上游与重定向规则。'
+if on openclash.config.enable; then
+    case "$(setting openclash.config.enable_redirect_dns)" in
+        1|2)
+            if on 'dhcp.@dnsmasq[0].dns_redirect'; then
+                warn 'dnsmasq 和 OpenClash 均开启 DNS 重定向。请只保留一处接管。'
+            fi
+            if on 'smartdns.@smartdns[0].enabled' && on 'smartdns.@smartdns[0].auto_set_dnsmasq'; then
+                warn 'SmartDNS 和 OpenClash 可能同时接管 DNS。请检查 dnsmasq 的上游与重定向规则。'
+            fi
+            ;;
+    esac
 fi
 if on upnpd.config.enabled && ! on upnpd.config.secure_mode; then
     warn 'UPnP 未启用安全模式，请检查内网设备能否为其他主机申请端口。'

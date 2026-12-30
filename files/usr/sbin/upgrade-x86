@@ -76,6 +76,92 @@ download() {
         --location --retry 3 --connect-timeout 20 --max-time 1800 -o "$2" "$1"
 }
 
+# Never pass paths from the release checksum file to sha256sum.
+verify_asset() {
+    local expected actual
+    expected="$(awk -v name="$1" '
+        $2 == name || $2 == "*" name { count++; hash=$1; fields=NF }
+        END {
+            if (count != 1 || fields != 2 || length(hash) != 64 || hash !~ /^[a-f0-9]+$/) exit 1
+            print hash
+        }
+    ' "$work/SHA256SUMS")" || fail "Missing or ambiguous checksum for $1."
+    actual="$(sha256sum "$work/$1")"
+    [ "${actual%% *}" = "$expected" ] || fail "SHA-256 mismatch for $1."
+}
+
+active_service() {
+    local app="$1" link instances
+    for link in /etc/rc.d/S[0-9][0-9]"$app"; do
+        [ -L "$link" ] && [ "$link" -ef "/etc/init.d/$app" ] && return 0
+    done
+    # mwan3's init script reports "running" for an empty status directory.
+    # Query real procd instances, then check for manually launched daemons.
+    instances="$(ubus call service list "{\"name\":\"$app\"}")" ||
+        fail "Cannot check $app state."
+    if printf '%s\n' "$instances" | jsonfilter -e '@.*.instances.*.running' | grep -qx true; then
+        return 0
+    fi
+    case "$app" in
+        adguardhome) pidof AdGuardHome adguardhome ;;
+        mwan3) pidof mwan3track mwan3rtmon ;;
+        *) pidof "$app" ;;
+    esac >/dev/null 2>&1
+}
+
+needs_migration() {
+    fail "Target lacks $1. Back up settings and data, then migrate dependencies and disable the old service before upgrading."
+}
+
+# A different local DNS server can intentionally own these ports.
+other_dns_listener() {
+    netstat -lnpu 2>/dev/null | awk -v port="$1" '
+        $1 ~ /^udp/ && $4 ~ (":" port "$") && $NF ~ /^[0-9]+\// &&
+        $NF !~ /\/(dnsmasq|https-dns-proxy|AdGuardHome|unbound)$/ {
+            if (port == 53 || $4 ~ /^(127\.|0\.0\.0\.0:|::1:|:::)/) found=1
+        }
+        END { exit !found }
+    '
+}
+
+check_dns() {
+    local index=0 section port servers
+    while uci -q get "dhcp.@dnsmasq[$index]" >/dev/null; do
+        section="dhcp.@dnsmasq[$index]"
+        index=$((index + 1))
+        if [ "$(uci -q get "$section.port" || :)" = 0 ] && ! other_dns_listener 53; then
+            needs_migration 'a replacement DNS service (dnsmasq port 0)'
+        fi
+        [ "$missing_proxy" = 1 ] || continue
+        if [ -n "$(uci -q get "$section.doh_server" || :)" ]; then
+            needs_migration 'https-dns-proxy (dnsmasq doh_server)'
+        fi
+        [ -x /etc/init.d/https-dns-proxy ] || continue
+        servers="$(uci -q get "$section.server" || :)"
+        for port in 5053 5054; do
+            if printf '%s\n' "$servers" | grep -Eq "(^|[ /])(127[.]0[.]0[.]1|::1|\[::1\]|localhost)#$port([ @]|$)" &&
+                    ! other_dns_listener "$port"; then
+                needs_migration "https-dns-proxy (dnsmasq local port $port)"
+            fi
+        done
+    done
+}
+
+check_dependencies() {
+    local app package missing_proxy=0 missing_dns=0
+    for app in dockerd mwan3 unbound https-dns-proxy adguardhome filebrowser nlbwmon; do
+        package=$app
+        [ "$app" != unbound ] || package=unbound-daemon
+        if [ -f "$manifest" ] && grep -q "^$package - " "$manifest"; then continue; fi
+        if active_service "$app"; then needs_migration "$app"; fi
+        case "$app" in
+            https-dns-proxy) missing_proxy=1; missing_dns=1 ;;
+            adguardhome|unbound) missing_dns=1 ;;
+        esac
+    done
+    if [ "$missing_dns" = 1 ]; then check_dns; fi
+}
+
 base=https://github.com/wangweih/immortalwrt-x86-builder/releases
 suffix="-x86-64-generic-ext4-$format.img.gz"
 if [ "$#" -eq 0 ]; then
@@ -90,27 +176,22 @@ case "$version" in *[!0-9a-f.-]*) fail 'Invalid release version.' ;; esac
 printf '%s\n' "$version" | grep -Eq '^25\.12\.[0-9]+-[a-f0-9]{12}$' || fail 'Invalid release version.'
 name="immortalwrt-$version$suffix"
 image="$work/$name"
+manifest="$work/firmware.manifest"
 if [ "$#" -eq 0 ]; then
     pinned="$base/download/enhanced-$version"
     download "$pinned/SHA256SUMS" "$work/SHA256SUMS"
-    download "$pinned/$name" "$image"
+    download "$pinned/firmware.manifest" "$manifest"
 else
     [ "${1##*/}" = "$name" ] && [ -f "$1" ] && [ -f "${1%/*}/SHA256SUMS" ] ||
         fail 'Expected a matching release image and adjacent SHA256SUMS.'
     cp "${1%/*}/SHA256SUMS" "$work/SHA256SUMS"
-    cp "$1" "$image"
+    # Without an adjacent manifest, assume the lean target package set.
+    if [ -f "${1%/*}/firmware.manifest" ]; then cp "${1%/*}/firmware.manifest" "$manifest"; fi
 fi
-
-# Never pass untrusted paths from a checksum file to sha256sum.
-expected="$(awk -v name="$name" '
-    $2 == name || $2 == "*" name { count++; hash=$1; fields=NF }
-    END {
-        if (count != 1 || fields != 2 || length(hash) != 64 || hash !~ /^[a-f0-9]+$/) exit 1
-        print hash
-    }
-' "$work/SHA256SUMS")" || fail 'Missing or ambiguous release checksum.'
-actual="$(sha256sum "$image")"
-[ "${actual%% *}" = "$expected" ] || fail 'Firmware SHA-256 mismatch.'
+if [ -f "$manifest" ]; then verify_asset firmware.manifest; fi
+check_dependencies
+if [ "$#" -eq 0 ]; then download "$pinned/$name" "$image"; else cp "$1" "$image"; fi
+verify_asset "$name"
 gzip -t "$image" || fail 'Corrupt firmware archive.'
 check_layout "$image" || fail 'Boot mode or system disk mismatch.'
 /sbin/sysupgrade -T "$image" || fail 'Firmware preflight failed.'
@@ -150,5 +231,7 @@ if [ "$apply" = 0 ]; then
     echo 'Check only. Back up settings and data separately before running with --apply.'
     exit 0
 fi
+# Service state can change during a long download or backup.
+check_dependencies
 # The RAM-resident upgrade stage needs the image after SSH disconnects.
 exec /sbin/sysupgrade -f "$backup" "$image"
